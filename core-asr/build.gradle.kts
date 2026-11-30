@@ -27,7 +27,7 @@ dependencies {
     api(project(":core-pipeline"))
     api(project(":core-asr-sherpa"))
     implementation(project(":core-log"))
-    // 言語の識別のスコア（Whisper tiny を直接動かす）。漫画用OCRと同じ版（sherpa-onnx は ONNX Runtime を静的に組み込んでいて、名前がぶつからない）
+    // 言語の識別のスコア（ECAPA-TDNN を直接動かす）。漫画用OCRと同じ版（sherpa-onnx は ONNX Runtime を静的に組み込んでいて、名前がぶつからない）
     implementation(libs.onnxruntime.android)
     testImplementation(libs.junit)
     testImplementation(project(":core-llm-jvm"))

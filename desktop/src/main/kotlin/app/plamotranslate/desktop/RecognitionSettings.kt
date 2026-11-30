@@ -30,12 +30,12 @@ internal fun RecognitionSettings(
                 onClick = { change(settings.copy(model = model)) }, label = { Text(model.label) })
         }
     }
-    Text("Qwen3-ASR の話者自動判定には Whisper tiny が必要です。",
+    Text("Qwen3-ASR の話者自動判定には ECAPA-TDNN が必要です。",
         style = MaterialTheme.typography.bodySmall)
     val files = DesktopSpeechModels.downloadFiles(settings.model)
     models.updateNotice(settings.model)?.let { Text(it) }
     if (settings.model == SpeechModel.QWEN3_ASR && models.hasRecognition(settings.model)) {
-        DesktopLink({ modelPresenter.inspectLegacyFiles() }, enabled = enabled && !models.busy) { Text("旧 Qwen3-ASR のファイルを確認…") }
+        DesktopLink({ modelPresenter.inspectLegacyFiles() }, enabled = enabled && !models.busy) { Text("旧音声モデルのファイルを確認…") }
         models.legacyFiles?.let { old ->
             AlertDialog(onDismissRequest = { modelPresenter.finishLegacyFiles(false) }, title = { Text("旧モデルの整理") },
                 text = { Text(if (old.isEmpty()) "削除対象はありません。" else old.joinToString("\n") { it.path } + "\n合計 ${old.sumOf { it.size } / 1_048_576} MiB を削除しますか？") },

@@ -1,8 +1,6 @@
 package app.plamotranslate.asr
 
 import app.plamotranslate.llm.Language
-import app.plamotranslate.pipeline.speech.LanguageEvidence
-import app.plamotranslate.pipeline.speech.LanguageIdentifier
 import app.plamotranslate.pipeline.speech.LanguageSource
 import app.plamotranslate.pipeline.speech.Recognition
 import app.plamotranslate.pipeline.speech.SpeechBreak
@@ -12,41 +10,7 @@ import com.k2fsa.sherpa.onnx.OfflineModelConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
 import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
 import com.k2fsa.sherpa.onnx.OfflineSenseVoiceModelConfig
-import com.k2fsa.sherpa.onnx.SpokenLanguageIdentification
-import com.k2fsa.sherpa.onnx.SpokenLanguageIdentificationConfig
-import com.k2fsa.sherpa.onnx.SpokenLanguageIdentificationWhisperConfig
 import java.io.File
-
-class JvmWhisperIdentifier(directory: File, threads: Int) : LanguageIdentifier {
-    private val detector = SpokenLanguageIdentification(
-        assetManager = null,
-        config = SpokenLanguageIdentificationConfig(
-            whisper = SpokenLanguageIdentificationWhisperConfig(
-                encoder = File(directory, files[0]).path,
-                decoder = File(directory, files[1]).path,
-            ),
-            numThreads = threads,
-        ),
-    )
-
-    override fun scores(samples: FloatArray, candidates: Set<String>?): Map<String, Float>? {
-        val stream = detector.createStream()
-        try {
-            stream.acceptWaveform(samples, SpeechEngine.SAMPLE_RATE)
-            val code = detector.compute(stream).removePrefix("<|").removeSuffix("|>")
-            val group = LanguageEvidence.group(code, separateChinese = true) ?: return null
-            return if (group.isNotBlank() && (candidates == null || group in candidates)) mapOf(group to 1f) else null
-        } finally {
-            stream.release()
-        }
-    }
-
-    override fun close() = detector.release()
-
-    companion object {
-        val files = listOf("whisper-tiny/tiny-encoder.int8.onnx", "whisper-tiny/tiny-decoder.int8.onnx")
-    }
-}
 
 class JvmSenseVoice(private val directory: File, private val threads: Int, initialLanguage: String? = null) : SpeechRecognizer {
     private val automatic = lazy { create("auto") }

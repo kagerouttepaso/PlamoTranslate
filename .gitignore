@@ -1,6 +1,7 @@
 # モデルの重み（Gitに入れない）
 *.gguf
 *.onnx
+*.onnx.data
 *.ort
 *.bin
 /models/

@@ -46,7 +46,7 @@ internal fun ModelSetupScreen(
             }
         }
         ModelChoice("音声認識モデル", SpeechModel.entries, recognition, !state.busy, { recognition = it }) {
-            val name = if (it.identifiesLanguage) it.label else "${it.label}（Whisper tiny 付き）"
+            val name = if (it.identifiesLanguage) it.label else "${it.label}（ECAPA-TDNN 付き）"
             val size = DesktopSpeechModels.downloadFiles(it).sumOf(ModelFile::size)
             "$name（約${size / 1_000_000} MB）"
         }

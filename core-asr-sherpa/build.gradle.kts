@@ -39,5 +39,12 @@ dependencies {
     api(project(":core-pipeline"))
     compileOnly(files(sherpaClassesJar).builtBy(extractSherpaClasses))
     compileOnly(files(androidJar))
+    // 実行時は Android が AAR、Windows が JVM 版を供給する。
+    compileOnly(libs.onnxruntime.jvm)
     testImplementation(libs.junit)
+    testRuntimeOnly(libs.onnxruntime.jvm)
+}
+
+tasks.test {
+    inputs.property("ecapaFixture", providers.environmentVariable("PLAMO_ECAPA_TEST_ASR").orElse(""))
 }

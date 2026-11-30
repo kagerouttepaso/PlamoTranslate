@@ -1,5 +1,7 @@
 package app.plamotranslate
 
+import app.plamotranslate.pipeline.models.SharedModelCatalog
+
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -94,9 +96,10 @@ private val MODELS = listOf(
         source = "https://huggingface.co/ggml-org/Qwen3-ASR-0.6B-GGUF",
     ),
     ModelNotice(
-        "Whisper tiny（sherpa-onnx 用の int8 版）", "話している言語の識別（Qwen3-ASR と一緒に使う）", "OpenAI",
-        "MIT License", "https://github.com/openai/whisper/blob/main/LICENSE",
-        source = "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-tiny",
+        "ECAPA-TDNN（VoxLingua107、ONNX 版）", "話している言語の識別（Qwen3-ASR と一緒に使う）",
+        "SpeechBrain（ONNX への変換は drakulavich）",
+        "Apache License 2.0", SharedModelCatalog.ECAPA_ORIGINAL, LicenseText.APACHE,
+        source = "${SharedModelCatalog.ECAPA_SOURCE}/tree/${SharedModelCatalog.ECAPA_REVISION}",
     ),
     ModelNotice(
         "Silero VAD", "話しているかの判定", "Silero Team（Copyright (c) 2020-present Silero Team）",
@@ -126,7 +129,7 @@ private data class SoftwareNotice(val name: String, val license: String, val tex
 private val SOFTWARE = listOf(
     SoftwareNotice("llama.cpp・ggml（翻訳モデルの実行）", "MIT License", LicenseText.NATIVE),
     SoftwareNotice("Arm KleidiAI（計算の高速化）", "Apache License 2.0", LicenseText.NATIVE),
-    SoftwareNotice("ONNX Runtime（文字認識の実行）", "MIT License", LicenseText.NATIVE),
+    SoftwareNotice("ONNX Runtime（文字認識・言語識別の実行）", "MIT License", LicenseText.NATIVE),
     SoftwareNotice("sherpa-onnx（音声認識・読み上げの実行）と、組み込まれた第三者のコード", "Apache License 2.0、MIT License、BSD License ほか", LicenseText.NATIVE),
     SoftwareNotice("LLVM libc++", "Apache License 2.0 with LLVM Exceptions", LicenseText.NATIVE),
     SoftwareNotice("ML Kit Text Recognition（文字の認識、Google）", "ML Kit Terms of Service", LicenseText.GOOGLE),

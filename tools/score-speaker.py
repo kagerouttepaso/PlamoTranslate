@@ -4,7 +4,7 @@
     python tools/score-speaker.py <基準.tsv> <リプレイの結果.txt> [<リプレイの結果.txt> ...]
 
 - 基準：`ConversationReplayTest.reference` が書く「始まり<TAB>終わり<TAB>言語」（0.25秒ごとの声の言語。声が無ければ `-`）。
-  録音の全体を見通した Whisper tiny の判定で、正解そのものではないが、区切りの判断の前と後を同じ基準で比べられる。
+  録音の全体を見通した ECAPA-TDNN の判定で、正解そのものではないが、区切りの判断の前と後を同じ基準で比べられる。
 - 会話の記録：カードを確定した行を読む（読み方は `tools/conversation_log.py`）。PC のリプレイ（`ConversationReplayTest.replay`
   の結果）と、端末で録音を流したときの logcat のどちらでもよい。
 

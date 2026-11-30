@@ -1,5 +1,7 @@
 package app.plamotranslate.desktop
 
+import app.plamotranslate.pipeline.models.SharedModelCatalog
+
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -36,7 +38,8 @@ private val modelLicenses = listOf(
     ModelLicense("PLaMo 3 Translate", "Preferred Networks", "PLaMo Community License", PLAMO_LICENSE),
     ModelLicense("SenseVoice Small", "FunAudioLLM", "FunASR Model Open Source License Agreement", "https://huggingface.co/FunAudioLLM/SenseVoiceSmall"),
     ModelLicense("Qwen3-ASR 0.6B", "Qwen", "Apache License 2.0", "https://huggingface.co/Qwen/Qwen3-ASR-0.6B"),
-    ModelLicense("Whisper tiny", "OpenAI", "MIT", "https://github.com/openai/whisper/blob/main/LICENSE"),
+    ModelLicense("ECAPA-TDNN（VoxLingua107）", "SpeechBrain（ONNX への変換は drakulavich）", "Apache License 2.0",
+        "${SharedModelCatalog.ECAPA_SOURCE}/tree/${SharedModelCatalog.ECAPA_REVISION}"),
     ModelLicense("Silero VAD", "Silero Team", "MIT", "https://github.com/snakers4/silero-vad/blob/master/LICENSE"),
     ModelLicense("Noto Sans JP", "The Noto Project", "SIL Open Font License 1.1", "https://github.com/google/fonts/blob/main/ofl/notosansjp/OFL.txt"),
 )

@@ -1,5 +1,7 @@
 package app.plamotranslate.pipeline.speech
 
+import app.plamotranslate.pipeline.models.SharedModelCatalog
+
 import app.plamotranslate.pipeline.compute.ThreadBenchmark
 import app.plamotranslate.pipeline.compute.ComputeWork
 import app.plamotranslate.pipeline.compute.ComputeResources
@@ -88,7 +90,7 @@ object ScheduledSpeech {
     /** 話し中の言語の識別は途中の書き起こしと同時に走るので、書き起こしが借りる [transcriberThreads] を残して数を選ぶ。 */
     suspend fun identifier(compute: ComputeResources, threads: Int, directory: java.io.File? = null, transcriberThreads: Int = 0,
         create: (Int) -> LanguageIdentifier): LanguageIdentifier {
-        val session = prepare(compute, ThreadBenchmark.Purpose.LanguageIdentification, "Whisper", "tiny-65176e2d", directory, threads, create,
+        val session = prepare(compute, ThreadBenchmark.Purpose.LanguageIdentification, "ECAPA-TDNN", SharedModelCatalog.ECAPA_REVISION, directory, threads, create,
             transcriberThreads) { it.scores(SpeechTrialAudio.samples, null) }
         return object : LanguageIdentifier {
             override fun scores(samples: FloatArray, candidates: Set<String>?) = runBlocking {

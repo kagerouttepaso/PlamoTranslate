@@ -158,7 +158,7 @@ class LanguageRouter(
                 Language.JA in conversation && (counts.fits(Language.JA.code) || counts.fits("zh")) -> Language.JA
                 else -> byScript(counts)
             }
-            // 日・韓・英・中の外の言語は、言語の識別（Whisper）か文字の種類で決めた言語をそのまま使う
+            // 日・韓・英・中の外の言語は、言語の識別か文字の種類で決めた言語をそのまま使う
             else -> langCode?.let(Language::ofCode) ?: byScript(counts)
         }
     }

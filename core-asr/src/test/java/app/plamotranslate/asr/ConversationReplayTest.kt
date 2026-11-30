@@ -1,5 +1,6 @@
 package app.plamotranslate.asr
 
+import ai.onnxruntime.OrtEnvironment
 import app.plamotranslate.llm.Language
 import app.plamotranslate.llm.QwenAudioRecognizer
 import app.plamotranslate.pipeline.diagnostics.InferenceTarget
@@ -24,12 +25,12 @@ import java.io.File
 
 /**
  * 会話の録音を PC でリプレイし、端末と同じ区切りの判断（[SpeechSegmenter]）を再現する（docs/手順/開発環境.md「会話の録音をリプレイする」）。
- * VAD（Silero）・言語の識別（Whisper tiny）・書き起こし（Qwen3-ASR）は端末と同じ実物を使い、時間だけを模擬する：
+ * VAD（Silero）・言語の識別（ECAPA-TDNN）・書き起こし（Qwen3-ASR）は端末と同じ実物を使い、時間だけを模擬する：
  * 音声は録音の速さで流し、ジョブの処理時間は端末の記録から測った式（[DeviceTiming]）で見積もる。PC の速さに左右されず、同じ録音からは同じ結果になる。
  *
  * 環境変数で動かす（どれかが無ければ飛ばす）：
  * - PLAMO_REPLAY_WAV：会話の録音（端末の `files/asr-rec/conv_*.wav`）
- * - PLAMO_REPLAY_ASR：モデルの置き場（`silero_vad.onnx`・`qwen3-asr-gguf/`・`whisper-tiny/`・`sense-voice/`。端末の `files/models/asr/` と同じ形）
+ * - PLAMO_REPLAY_ASR：モデルの置き場（`silero_vad.onnx`・`qwen3-asr-gguf/`・`ecapa-onnx/`・`sense-voice/`。端末の `files/models/asr/` と同じ形）
  * - PLAMO_REPLAY_MODEL：音声認識モデル（`QWEN3_ASR` か `SENSE_VOICE`。[SpeechModel] の名前。既定は `QWEN3_ASR`）
  * - PLAMO_REPLAY_OUT：結果を書くファイル（カードの一覧と区切りの経過）
  * - PLAMO_REPLAY_CUTS：手で区切った位置（秒、カンマ区切り。任意）
@@ -38,7 +39,7 @@ import java.io.File
  */
 class ConversationReplayTest {
     /**
-     * 端末（REDMAGIC 11 Pro）で測った処理時間。Qwen3-ASR（6スレッド）・Whisper tiny（2スレッド）は 2026-11-15 の会話の記録の回帰、
+     * 端末（REDMAGIC 11 Pro）で測った処理時間。Qwen3-ASR（6スレッド）・旧識別器（Whisper tiny、2スレッド）は 2026-11-15 の会話の記録の回帰、
      * SenseVoice（4スレッド）は 2026-11-19 の会話の記録（1.5秒の区間 約0.07〜0.09秒、7.4秒の書き起こし 約0.31〜0.33秒、
      * 境界探し 約0.1〜0.23秒）から。
      */
@@ -62,7 +63,7 @@ class ConversationReplayTest {
 
     /**
      * 採点の基準：録音の全体を見通して、0.25秒ごとに「どの言語の声か」を決める（`tools/score-speaker.py` が読む）。
-     * 2秒の区間を0.5秒ずつずらして Whisper tiny でスコアを出し、0.25秒ごとに重なる区間のスコアを足して一番の言語にする。
+     * 2秒の区間を0.5秒ずつずらして ECAPA-TDNN でスコアを出し、0.25秒ごとに重なる区間のスコアを足して一番の言語にする。
      * 声の無いところ（端末と同じ Silero VAD が話していないとするところ）は `-` にする。
      * 話し中の判定と違い、後ろの音声も使えて時間の制約も無いので、区切りの判断より確かな基準になる（ただし正解そのものではない）。
      * PLAMO_REFERENCE_OUT（書く先）・PLAMO_REPLAY_WAV・PLAMO_REPLAY_ASR・PLAMO_SHERPA_LIB・PLAMO_REFERENCE_LANGS（候補。既定 ja,en）で動かす。
@@ -75,7 +76,7 @@ class ConversationReplayTest {
         assumeTrue(wav != null && asr != null && out != null && System.getenv("PLAMO_SHERPA_LIB") != null)
         val langs = (System.getenv("PLAMO_REFERENCE_LANGS") ?: "ja,en").split(',').map { it.trim() }.toSet()
         val audio = WavFile.parse(wav!!.readBytes())
-        val lid = WhisperLanguageIdentifier.load(File(asr, WhisperLanguageIdentifier.DIR), 4)
+        val lid = EcapaLanguageIdentifier.load(asr!!, 2)
         val slot = SAMPLE_RATE / 4
         val slots = audio.size / slot
         val voiced = BooleanArray(slots)
@@ -120,8 +121,7 @@ class ConversationReplayTest {
         val asr = System.getenv("PLAMO_REPLAY_ASR")?.let(::File)
         val out = System.getenv("PLAMO_REPLAY_OUT")?.let(::File)
         assumeTrue(wav != null && asr != null && out != null && System.getenv("PLAMO_SHERPA_LIB") != null)
-        val desktop = System.getenv("PLAMO_REPLAY_DESKTOP") == "1"
-        if (desktop) System.load(File(System.getenv("PLAMO_SHERPA_LIB"), "onnxruntime.dll").absolutePath)
+        OrtEnvironment.getEnvironment()
         val cuts = System.getenv("PLAMO_REPLAY_CUTS")?.split(',')?.filter { it.isNotBlank() }
             ?.map { (it.trim().toDouble() * SAMPLE_RATE).toLong() }?.sorted().orEmpty().toMutableList()
         val partner = System.getenv("PLAMO_REPLAY_PARTNER")?.takeIf { it != "auto" }
@@ -141,11 +141,7 @@ class ConversationReplayTest {
                     File(directory, File(SharedModelCatalog.qwenProjector.path).name), native, "", InferenceTarget(gpu, gpu)) }
             }
         }
-        val identifier = when {
-            model != SpeechModel.QWEN3_ASR -> null
-            desktop -> JvmWhisperIdentifier(asr!!, 2)
-            else -> WhisperLanguageIdentifier.load(File(asr, WhisperLanguageIdentifier.DIR), 4)
-        }
+        val identifier = if (model == SpeechModel.QWEN3_ASR) EcapaLanguageIdentifier.load(asr!!, 2) else null
         val vad = SileroVoiceActivity.load(File(asr, "silero_vad.onnx"), profile.phraseSilenceSeconds)
         val runner = RecognitionRunner(recognizer, identifier)
         val queue = RecognitionQueue()

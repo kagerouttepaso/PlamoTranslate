@@ -11,11 +11,11 @@ typealias ModelFile = app.plamotranslate.pipeline.models.ModelFile
 
 internal fun ModelFile.file(context: Context): File = File(ModelCatalog.modelsDir(context), path)
 
-/** 手動配置した GGUF も、認識器に渡す前にダウンローダーと同じ SHA-256 で確かめる。 */
+/** 手動配置した Qwen3-ASR と ECAPA-TDNN も、読み込み前にダウンローダーと同じ SHA-256 で確かめる。 */
 internal fun ModelFile.present(context: Context, verify: Boolean): Boolean {
     val file = file(context)
     if (!file.isFile || file.length() != size) return false
-    if (this !in SharedModelCatalog.qwenGguf) return true
+    if (!SharedModelCatalog.requiresVerificationOnLoad(this)) return true
     val attributes = try {
         java.nio.file.Files.readAttributes(file.toPath(), java.nio.file.attribute.BasicFileAttributes::class.java)
     } catch (_: java.io.IOException) {
@@ -66,8 +66,8 @@ enum class ModelBundle(
     LARGE_TRANSLATION("翻訳", "2B"),
     SENSE_VOICE("音声認識", "SenseVoice Small"),
 
-    /** Qwen3-ASR と、その前に置く言語の識別（Whisper tiny）。 */
-    QWEN3_ASR("音声認識", "Qwen3-ASR 0.6B（言語の識別 Whisper tiny）"),
+    /** Qwen3-ASR と、その前に置く言語の識別（ECAPA-TDNN）。 */
+    QWEN3_ASR("音声認識", "Qwen3-ASR 0.6B（言語の識別 ECAPA-TDNN）"),
 
     /** 読み上げのモデル（Supertonic 3）。 */
     SPEECH("読み上げ", "Supertonic 3"),
@@ -82,7 +82,7 @@ enum class ModelBundle(
             SMALL_TRANSLATION -> listOf(TranslationModel.SMALL.file)
             LARGE_TRANSLATION -> listOf(TranslationModel.LARGE.file)
             SENSE_VOICE -> SharedModelCatalog.recognition(SpeechModel.SENSE_VOICE)
-            QWEN3_ASR -> SharedModelCatalog.recognition(SpeechModel.QWEN3_ASR) + SharedModelCatalog.whisperTiny
+            QWEN3_ASR -> SharedModelCatalog.recognition(SpeechModel.QWEN3_ASR) + SharedModelCatalog.ecapaLanguageId
             SPEECH -> ModelCatalog.speech
         }
 

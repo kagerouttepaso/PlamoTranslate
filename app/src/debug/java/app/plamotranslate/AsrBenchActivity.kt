@@ -12,7 +12,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import app.plamotranslate.asr.SenseVoiceRecognizer
 import app.plamotranslate.asr.WavFile
-import app.plamotranslate.asr.WhisperLanguageIdentifier
+import app.plamotranslate.asr.EcapaLanguageIdentifier
 import app.plamotranslate.log.Logs
 import app.plamotranslate.models.ModelCatalog
 import java.io.File
@@ -26,9 +26,9 @@ import kotlinx.coroutines.withContext
 /**
  * 音声認識の比べ（デバッグ版だけ。docs/判断/2026-11-17_音声認識モデルを設定で選び言語の識別を独立した段にする.md）。
  *
- * 外部ファイル置き場の `bench/asr/` の WAV（16kHz・モノラル）を、SenseVoice・Whisper tiny の言語の識別・Qwen3-ASR
+ * 外部ファイル置き場の `bench/asr/` の WAV（16kHz・モノラル）を、SenseVoice・ECAPA-TDNN の言語の識別・Qwen3-ASR
  * （言語の指定なし／識別した言語を指定）で1つずつ処理し、時間と結果を logcat と `bench/asr-result.tsv` に書く。
- * Qwen3-ASR は `models/asr/qwen3-asr-gguf/`、Whisper tiny は `models/asr/whisper-tiny/` に置く。
+ * Qwen3-ASR は `models/asr/qwen3-asr-gguf/`、ECAPA-TDNN は `models/asr/ecapa-onnx/` に置く。
  *
  * adb shell am start -S -n app.plamotranslate/.AsrBenchActivity
  */
@@ -60,17 +60,17 @@ class AsrBenchActivity : Activity() {
 
         val pss0 = Debug.getPss()
         val (sv, svMs) = timed { ScheduledSpeech.senseVoice(ProcessCompute, 0, asrDir.resolve("thread-profiles")) { SenseVoiceRecognizer.load(asrDir, it) } }
-        val (lid, lidMs) = timed { ScheduledSpeech.identifier(ProcessCompute, 0, asrDir.resolve("thread-profiles")) { WhisperLanguageIdentifier.load(File(asrDir, WhisperLanguageIdentifier.DIR), it) } }
+        val (lid, lidMs) = timed { ScheduledSpeech.identifier(ProcessCompute, 0, asrDir.resolve("thread-profiles")) { EcapaLanguageIdentifier.load(asrDir, it) } }
         val pss1 = Debug.getPss()
         val (qwen, qwenMs) = timed { AndroidQwen.load(this, 4) }
         val pss2 = Debug.getPss()
-        line("読み込み: SenseVoice ${svMs}ms, Whisper識別 ${lidMs}ms, Qwen3 ${qwenMs}ms")
-        line("PSS: 始め ${pss0 / 1024}MB, SenseVoice+Whisper後 ${pss1 / 1024}MB, Qwen3後 ${pss2 / 1024}MB")
+        line("読み込み: SenseVoice ${svMs}ms, ECAPA識別 ${lidMs}ms, Qwen3 ${qwenMs}ms")
+        line("PSS: 始め ${pss0 / 1024}MB, SenseVoice+ECAPA後 ${pss1 / 1024}MB, Qwen3後 ${pss2 / 1024}MB")
 
         // 1回目は遅いので捨てる
         audio.values.first().let { sv.recognize(it); lid.scores(it, null); qwen.recognize(it) }
 
-        line("音声\t秒\tSV ms\tSV言語\tSV文\tWhisper ms\tWhisper言語\tQwen3 ms\tQwen3文\tQwen3指定 ms\tQwen3指定文")
+        line("音声\t秒\tSV ms\tSV言語\tSV文\tECAPA ms\tECAPA言語\tQwen3 ms\tQwen3文\tQwen3指定 ms\tQwen3指定文")
         for ((name, samples) in audio) {
             val secs = samples.size / 16_000f
             val (s, sMs) = timed { sv.recognize(samples) }
@@ -96,7 +96,7 @@ class AsrBenchActivity : Activity() {
     }
 
     /**
-     * スレッド数ごとの速さ（--ez sweep true）。Qwen3-ASR（CPU）と Whisper tiny の言語の識別を、1本から許された CPU の数まで
+     * スレッド数ごとの速さ（--ez sweep true）。Qwen3-ASR（CPU）と ECAPA-TDNN の言語の識別を、1本から許された CPU の数まで
      * 1本ずつ変え、試走の見本の音声と `bench/asr/` の WAV をそれぞれ3回処理した中央値を `bench/asr-sweep.tsv` に書く。
      * 試走の候補の規則（どの本数を試すか）をデータで決めるために使う。
      */
@@ -127,9 +127,9 @@ class AsrBenchActivity : Activity() {
         }
         for (n in 1..topology.budget) {
             ProcessCompute.borrow(false, n) { count, _ ->
-                WhisperLanguageIdentifier.load(File(asrDir, WhisperLanguageIdentifier.DIR), count).use { lid ->
+                EcapaLanguageIdentifier.load(asrDir, count).use { lid ->
                     lid.scores(SpeechTrialAudio.samples, null)
-                    line("Whisper\t$count\t" + audio.joinToString("\t") { (_, samples) -> "${median { lid.scores(samples, null) }}" })
+                    line("ECAPA\t$count\t" + audio.joinToString("\t") { (_, samples) -> "${median { lid.scores(samples, null) }}" })
                 }
             }
         }

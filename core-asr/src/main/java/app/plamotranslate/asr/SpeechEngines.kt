@@ -19,7 +19,7 @@ import java.io.File
 data class AsrTuning(
     /** 書き起こしのスレッド数。0 ならモデルの既定（試走で選ぶ）。 */
     val transcribeThreads: Int = 0,
-    /** 言語の識別（Whisper tiny）のスレッド数。 */
+    /** 言語の識別（ECAPA-TDNN）のスレッド数。 */
     val identifyThreads: Int = DEFAULT_IDENTIFY_THREADS,
     val vadThreshold: Float = SileroVoiceActivity.DEFAULT_THRESHOLD,
     val vadMinSpeechSeconds: Float = SileroVoiceActivity.DEFAULT_MIN_SPEECH_SECONDS,
@@ -32,9 +32,9 @@ data class AsrTuning(
 /**
  * 音声認識の組み立て（docs/設計/会話翻訳.md「エンジンと出来事」）。
  * 選んだモデル（[SpeechModel]）ごとに、区切り（Silero VAD）・言語の識別・文字起こしのブロックをつなぎ、中核の流れ（[SpeechPipeline]）に渡す。
- * Qwen3-ASR の確定文はモデルの言語判定を使い、話し中の言語識別には Whisper tiny を使う。
+ * Qwen3-ASR の確定文はモデルの言語判定を使い、話し中の言語識別には ECAPA-TDNN を使う。
  *
- * [asrDir] の中の置き場：`silero_vad.onnx`（共通）、`sense-voice/`、`qwen3-asr-gguf/`、`whisper-tiny/`。
+ * [asrDir] の中の置き場：`silero_vad.onnx`（共通）、`sense-voice/`、`qwen3-asr-gguf/`、`ecapa-onnx/`。
  */
 object SpeechEngines {
     /** モデルを読み込む。数秒かかるので画面を開いたときに1回だけ呼ぶ。[profile] は用途ごとの区切り方。 */
@@ -55,7 +55,7 @@ object SpeechEngines {
         var identifier: LanguageIdentifier? = null
         var vad: SileroVoiceActivity? = null
         try {
-            identifier = if (model == SpeechModel.QWEN3_ASR) ScheduledSpeech.identifier(compute, tuning.identifyThreads, asrDir.resolve("thread-profiles"), recognizer.cpuThreads) { WhisperLanguageIdentifier.load(File(asrDir, WhisperLanguageIdentifier.DIR), it) } else null
+            identifier = if (model == SpeechModel.QWEN3_ASR) ScheduledSpeech.identifier(compute, tuning.identifyThreads, asrDir.resolve("thread-profiles"), recognizer.cpuThreads) { EcapaLanguageIdentifier.load(asrDir, it) } else null
             Logs.i("音声認識の組み立て: $model 書き起こし${tuning.transcribeThreads}（0は既定） 識別${tuning.identifyThreads}（書き起こしの CPU ${recognizer.cpuThreads}本を残して選ぶ） $profile VAD ${tuning.vadThreshold}/${tuning.vadMinSpeechSeconds}秒")
             vad = SileroVoiceActivity.load(File(asrDir, VAD), profile.phraseSilenceSeconds, tuning.vadThreshold, tuning.vadMinSpeechSeconds)
             return SpeechPipeline(

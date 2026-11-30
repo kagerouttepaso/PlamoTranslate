@@ -95,17 +95,25 @@ object SharedModelCatalog {
         ),
     )
 
-    private const val WHISPER = "$HF/csukuangfj/sherpa-onnx-whisper-tiny/resolve/65176e2deb88badc814a94058666cadccc29b61c"
-    val whisperTiny = listOf(
-        asrFile("言語の識別（Whisper tiny）encoder", "$WHISPER/tiny-encoder.int8.onnx", "whisper-tiny/tiny-encoder.int8.onnx", 12_937_772, "d24fb083ae3b1041fc24e97971d60e280c9342201fbb67b0ab428a8b4a51a434"),
-        asrFile("言語の識別（Whisper tiny）decoder", "$WHISPER/tiny-decoder.int8.onnx", "whisper-tiny/tiny-decoder.int8.onnx", 89_855_401, "d2fece8dd42771f1df975c6c0445770d0c292bf7547c2cae04a6c0cc57540925"),
-    )
+    const val ECAPA_SOURCE = "$HF/drakulavich/SpeechBrain-coreml"
+    const val ECAPA_ORIGINAL = "$HF/speechbrain/lang-id-voxlingua107-ecapa"
+    const val ECAPA_REVISION = "41e60dea31b80ea5d4f9d9d9e818501ea184e568"
+    private fun ecapa(name: String, label: String, size: Long, digest: String) =
+        asrFile("ECAPA-TDNN $label", "$ECAPA_SOURCE/resolve/$ECAPA_REVISION/$name", "ecapa-onnx/$name", size, digest)
+
+    val ecapaGraph = ecapa("lang-id-ecapa.onnx", "モデル", 759_814, "4af3b6a5b4165f78715fe363ed6b7650d5f77ed0a6e2966c500eadc46252a288")
+    val ecapaWeights = ecapa("lang-id-ecapa.onnx.data", "重み", 85_327_872, "78fefd776536f4a686bcf705dedb8e9a497b924a2107a949b42a24b2b90174a2")
+    val ecapaLabels = ecapa("labels.json", "言語の表", 646, "9e515c3c7932659fd1e6c3febc395529d0a8092328adb9f5e75185a04bb523d0")
+    val ecapaLanguageId = listOf(ecapaGraph, ecapaWeights, ecapaLabels)
 
     private const val QWEN_GGUF = "$HF/ggml-org/Qwen3-ASR-0.6B-GGUF/resolve/b98bf4381df3b400b929dcaff0dc83b6dafe221b"
     private fun gguf(name: String, size: Long, digest: String) = asrFile(name, "$QWEN_GGUF/$name", "qwen3-asr-gguf/$name", size, digest)
     val qwenWeights = gguf("Qwen3-ASR-0.6B-Q8_0.gguf", 804_749_536, "05c9e10cecb37f6fc0cac0e786195dba82f12c15021f0b8a09473dbf3b6f090d")
     val qwenProjector = gguf("mmproj-Qwen3-ASR-0.6B-Q8_0.gguf", 214_392_544, "3b5e371a03e7d14bc1b5a66f38ff3c5eec3a99b3f96deb72b3814da9adafb16d")
     val qwenGguf = listOf(qwenWeights, qwenProjector)
+
+    /** 手動で配置した場合も、読み込み前に配布時の SHA-256 と照合するファイル。 */
+    fun requiresVerificationOnLoad(file: ModelFile) = file in qwenGguf || file in ecapaLanguageId
 
     fun recognition(model: SpeechModel): List<ModelFile> = when (model) {
         SpeechModel.SENSE_VOICE -> senseVoice

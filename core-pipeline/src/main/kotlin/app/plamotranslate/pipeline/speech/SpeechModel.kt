@@ -7,7 +7,7 @@ import app.plamotranslate.llm.Language
  * 会話翻訳とテキスト翻訳の音声入力が使う。会話で選べる言語は「モデルが聞ける」かつ「PLaMo が訳せる」言語（[languages]）。
  *
  * 言語の識別は2層にする。[identifiesLanguage] が true のモデルは、モデル自身の言語の判定を使う（書き起こした言語をスコア1とする）。
- * false のモデルには、既定の言語の識別（[LanguageIdentifier]、Whisper tiny）を前に置き、決めた話し手の言語を指定して書き起こさせる。
+ * false のモデルには、既定の言語の識別（[LanguageIdentifier]、ECAPA-TDNN）を前に置き、決めた話し手の言語を指定して書き起こさせる。
  * どのモデルも、セグメンター（[SpeechSegmenter]）が文ごとに話し手を決めて書き起こし、つなぐ。
  *
  * [heavy] が true のモデルは書き起こしが重い（1回に1〜2秒）。書き起こしの時間は渡す音声の長さに比例するので、話し始めの前に
@@ -31,7 +31,7 @@ enum class SpeechModel(
     /** Qwen3-ASR は30言語を聞く。そのうち PLaMo が訳せる言語（ポルトガル語・トルコ語などは PLaMo に無い）。 */
     QWEN3_ASR(
         "Qwen3-ASR 0.6B",
-        "21言語。話し中は Whisper tiny が言語を識別し、文が終わると書き起こしでも言語を判定する",
+        "21言語。話し中は ECAPA-TDNN が言語を識別し、文が終わると書き起こしでも言語を判定する",
         listOf(
             Language.JA, Language.KO, Language.EN, Language.ZH, Language.ZH_HANT,
             Language.AR, Language.IT, Language.ID, Language.NL, Language.ES, Language.TH, Language.TL, Language.DE,
@@ -47,7 +47,7 @@ enum class SpeechModel(
     }
 }
 
-/** インターフェース：話された言語を見分ける（認識モデルに依らない既定の層）。実装は `core-asr`（Whisper tiny）。 */
+/** インターフェース：話された言語を見分ける（認識モデルに依らない既定の層）。実装は `core-asr-sherpa`（ECAPA-TDNN）。 */
 interface LanguageIdentifier : AutoCloseable {
     /**
      * 候補の言語（[candidates]、"ja"・"ru" などのコード。null なら識別器が知るすべての言語）ごとの確率（合計1）。

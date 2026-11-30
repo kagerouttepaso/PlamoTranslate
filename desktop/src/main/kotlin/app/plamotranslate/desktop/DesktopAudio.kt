@@ -1,7 +1,8 @@
 package app.plamotranslate.desktop
 
+import ai.onnxruntime.OrtEnvironment
+import app.plamotranslate.asr.EcapaLanguageIdentifier
 import app.plamotranslate.asr.JvmSenseVoice
-import app.plamotranslate.asr.JvmWhisperIdentifier
 import app.plamotranslate.asr.SileroVoiceActivity
 import app.plamotranslate.pipeline.models.SharedModelCatalog
 import app.plamotranslate.pipeline.speech.SegmentationProfile
@@ -15,7 +16,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import app.plamotranslate.llm.ProcessCompute
 import app.plamotranslate.pipeline.speech.ScheduledSpeech
-import java.io.File
 import java.nio.file.Path
 
 internal enum class AudioSource(val label: String) {
@@ -71,26 +71,35 @@ internal object WindowsAudio : AudioCapture {
 internal class DesktopAsr(private val models: Path, private val qwen: DesktopQwen) {
     private val directory = models.resolve("asr").toFile()
     private val runtime by lazy {
-        val sherpa = checkNotNull(System.getProperty("compose.application.resources.dir")) { "sherpa-onnx の DLL の場所を指定してください。" }
-        // 名前だけで依存 DLL を解決すると、PATH より先に System32 の旧版が選ばれる。
-        System.load(File(sherpa, "onnxruntime.dll").absolutePath)
+        // sherpa-onnx JNI より先に JVM 版の ONNX Runtime を読み込み、同じ DLL を使う。
+        OrtEnvironment.getEnvironment()
     }
 
-    fun supportsAutomatic(model: SpeechModel): Boolean = model.identifiesLanguage ||
-        SharedModelCatalog.whisperTiny.all { DesktopSpeechModels.isInstalled(models, it) }
+    fun supportsAutomatic(model: SpeechModel): Boolean = model.identifiesLanguage || automaticFilesAvailable(verify = false)
+
+    private fun automaticFilesAvailable(verify: Boolean): Boolean =
+        SharedModelCatalog.ecapaLanguageId.all { DesktopSpeechModels.isInstalled(models, it, verify) }
 
     fun hasRequiredFiles(model: SpeechModel): Boolean =
         DesktopSpeechModels.requiredFiles(model).all { DesktopSpeechModels.isInstalled(models, it) }
 
-    suspend fun load(selection: AudioSelection): SpeechEngine = load(selection.recognition, selection.specifiedCode)
+    suspend fun load(selection: AudioSelection): SpeechEngine =
+        load(selection.recognition, selection.specifiedCode, requireIdentifier = selection.source == AudioSource.MICROPHONE)
 
-    suspend fun load(settings: DesktopRecognitionSettings, specified: String?): SpeechEngine {
+    suspend fun load(settings: DesktopRecognitionSettings, specified: String?): SpeechEngine =
+        load(settings, specified, requireIdentifier = false)
+
+    private suspend fun load(settings: DesktopRecognitionSettings, specified: String?, requireIdentifier: Boolean): SpeechEngine {
         val vad = models.resolve(SharedModelCatalog.sileroVad.path).toFile()
-        val identify = supportsAutomatic(settings.model)
         val missing = DesktopSpeechModels.requiredFiles(settings.model)
             .firstOrNull { !DesktopSpeechModels.isInstalled(models, it) }
         require(missing == null) { if (missing in SharedModelCatalog.qwenGguf) "Qwen3-ASR のモデル更新が必要です。設定の「音声認識」で取得量を確認してください。"
             else "音声認識モデルがありません。設定の「音声認識」からダウンロードしてください。\n${missing?.path}" }
+        val automatic = specified == null && settings.model == SpeechModel.QWEN3_ASR
+        val identify = automatic && automaticFilesAvailable(verify = true)
+        require(!requireIdentifier || !automatic || identify) {
+            "話者の自動判定には ECAPA-TDNN が必要です。設定の「音声認識」からダウンロードしてください。"
+        }
 
         runtime
         val profile = SegmentationProfile.CONVERSATION.copy(cardLanguageSeconds = settings.cardLanguageSeconds)
@@ -101,7 +110,9 @@ internal class DesktopAsr(private val models: Path, private val qwen: DesktopQwe
                 SpeechModel.SENSE_VOICE -> ScheduledSpeech.senseVoice(ProcessCompute, settings.transcribeThreads, directory.resolve("thread-profiles")) { JvmSenseVoice(directory, it, specified) }
             }
             val identifier = try {
-                if (specified == null && identify && settings.model == SpeechModel.QWEN3_ASR) ScheduledSpeech.identifier(ProcessCompute, settings.identifyThreads, directory.resolve("thread-profiles")) { JvmWhisperIdentifier(directory, it) } else null
+                if (identify) ScheduledSpeech.identifier(
+                    ProcessCompute, settings.identifyThreads, directory.resolve("thread-profiles"), recognizer.cpuThreads,
+                ) { EcapaLanguageIdentifier.load(directory, it) } else null
             } catch (error: Throwable) {
                 recognizer.close()
                 throw error

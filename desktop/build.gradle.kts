@@ -16,6 +16,7 @@ dependencies {
     implementation(project(":core-log"))
     implementation(project(":core-asr-sherpa"))
     runtimeOnly(project(":core-asr-sherpa", configuration = "sherpaJvmApi"))
+    implementation(libs.onnxruntime.jvm)
     implementation(compose.desktop.currentOs)
     implementation(libs.compose.desktop.material3)
     implementation(libs.kotlinx.coroutines.swing)
@@ -65,7 +66,8 @@ val collectLibraryNotices by tasks.registering {
 // 配布物に入れる DLL（翻訳・PDF・音声のネイティブと sherpa-onnx）を、Compose の appResources の windows/ にまとめる。
 val stageNativeResources by tasks.registering(Sync::class) {
     from(desktopNativeDir) { include("*.dll") }
-    from(desktopSherpaDir) { include("*.dll") }
+    // ONNX Runtime は JVM 版の JAR にある。sherpa-onnx JNI も同じ DLL を使う。
+    from(desktopSherpaDir) { include("sherpa-onnx-jni.dll") }
     into("licenses") {
         from(rootProject.file("third_party/llama.cpp/LICENSE")) { rename { "llama.cpp.txt" } }
         from(rootProject.file("third_party/llama.cpp/licenses")) { into("llama.cpp") }

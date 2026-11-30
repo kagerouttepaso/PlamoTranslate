@@ -19,6 +19,7 @@ import org.junit.rules.TemporaryFolder
 import java.io.IOException
 import java.net.InetSocketAddress
 import java.nio.file.Files
+import java.nio.file.attribute.FileTime
 import java.security.MessageDigest
 import java.util.HexFormat
 import java.util.concurrent.atomic.AtomicReference
@@ -67,9 +68,13 @@ class DesktopModelDownloadsTest {
         val target = directory.resolve(model.path)
         Files.createDirectories(target.parent)
         Files.write(target, content.reversedArray())
-        assertFalse(VerifiedSpeechFiles.matches(target, model))
+        assertTrue(VerifiedSpeechFiles.matches(target, model, verify = false))
+        assertFalse(VerifiedSpeechFiles.matches(target, model, verify = true))
+        assertFalse(VerifiedSpeechFiles.matches(target, model, verify = false))
+        val modified = Files.getLastModifiedTime(target)
         Files.write(target, content)
-        assertTrue(VerifiedSpeechFiles.matches(target, model))
+        Files.setLastModifiedTime(target, FileTime.fromMillis(modified.toMillis() + 1_000))
+        assertTrue(VerifiedSpeechFiles.matches(target, model, verify = true))
         runBlocking { DesktopModelDownloads(directory).prepare(model.copy(url = "offline:")) {} }
         assertArrayEquals(content, Files.readAllBytes(target))
     }
