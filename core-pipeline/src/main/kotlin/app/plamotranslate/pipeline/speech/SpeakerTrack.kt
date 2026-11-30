@@ -20,7 +20,7 @@ package app.plamotranslate.pipeline.speech
  *   英語 0.86〜0.98 の区間が続いた範囲を、またいだ文の全体が日本語 0.97〜1.00 として、英語の文を日本語で書き起こした）。
  *   文の中に [minTurn] に届いた連続区間があれば、話し手は区間が決めているので、文の全体は使わない。無ければ（短い文・区間の無い文）、
  *   確かなカードの話し手と違えば文の頭で区切らせ（[Verdict.Cut]。カードの頭から始まる文なら言語を替える）、
- *   確かでなければ文の話し手をカードの話し手にする。
+ *   確かでなければ文の話し手をカードの話し手にする。[deferShortOpening] が有効なら、冒頭の短い1文では話し手を確定しない。
  * - 閉じた後（[close]）：区切らせない。確かな話し手は変えず、届いた文もカードの話し手の言語で書き起こさせる。
  *   まだ確かでなければ、届いた文で決める。
  * 決められなかった区間（null）は、連続区間を伸ばしも切りもしない（覆った長さにも数えないので、離れた2回の判定は確かにならない）。
@@ -37,7 +37,11 @@ package app.plamotranslate.pipeline.speech
  *
  * 位置は聞き始めからのサンプル数。[start] はカードの始まり、[minTurn] はサンプル数。
  */
-class SpeakerTrack(private val start: Long, private val minTurn: Long) {
+class SpeakerTrack(
+    private val start: Long,
+    private val minTurn: Long,
+    private val deferShortOpening: Boolean = false,
+) {
     /** カードの話し手の言語（[SpeakerJudge] の組）。決まるまで null。 */
     var lang: String? = null
         private set
@@ -150,6 +154,7 @@ class SpeakerTrack(private val start: Long, private val minTurn: Long) {
 
     /** [from]〜[to] の文の全体の話し手が [judged] と決まった（決められなければ null）。 */
     fun phrase(from: Long, to: Long, judged: String?): Verdict {
+        if (isShortOpening(from, to)) return Verdict.Keep
         judged ?: return Verdict.Keep
         // 文の中で区間が話し手を決めていれば、文の全体の多数決で上書きしない
         if (runs.any { it.establishedWithin(from, to) }) return Verdict.Keep
@@ -167,6 +172,8 @@ class SpeakerTrack(private val start: Long, private val minTurn: Long) {
         lastAgreeFrom = maxOf(lastAgreeFrom, from)
         return Verdict.Keep
     }
+
+    private fun isShortOpening(from: Long, to: Long) = deferShortOpening && from == start && to - from < minTurn
 
     /** 書き起こしの言語の根拠。頭の位置ごとに1つ（同じ頭から書き起こし直したら、新しい方に置き換える）。 */
     private class Transcript(val to: Long, val lang: String)
@@ -198,6 +205,20 @@ class SpeakerTrack(private val start: Long, private val minTurn: Long) {
 
     /** 今までの根拠でのカードの表示の言語（話し中のカード）。 */
     fun label(): String? = label(Long.MAX_VALUE)
+
+    /**
+     * 確定の表示言語。話し手がまだ仮で、確定全文と冒頭短文が一致するときは、
+     * 認識器自身が判定し、文字種・語数・会話言語の検査を通った言語を使う。
+     */
+    internal fun finalLabel(end: Long, text: String, opening: CardTranscript.Phrase?, languages: SpeechLanguages): String? {
+        if (!sure && opening != null && isShortOpening(opening.from, opening.end)) {
+            val recognition = opening.recognition
+            if (recognition != null && recognition.text == text) {
+                LanguageEvidence.fromJudgedTranscript(recognition, languages)?.let { return it }
+            }
+        }
+        return label(end)
+    }
 
     /** 区間を連続区間に足す。最後の連続区間と同じ言語なら伸ばし、違えば新しい連続区間を始める。 */
     private fun extend(judged: String, from: Long, to: Long): Run {

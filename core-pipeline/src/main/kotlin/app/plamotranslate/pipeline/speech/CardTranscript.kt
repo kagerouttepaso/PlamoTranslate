@@ -87,6 +87,9 @@ internal class CardTranscript(private val start: Long) {
         parts = list + listOfNotNull(rest)
     }
 
+    /** 確定の書き起こしの先頭。文が無ければ区切った残りを返す。 */
+    val finalOpening: Phrase? get() = parts?.firstOrNull()
+
     /** 区切ると決め、部品の書き起こしがすべて届いていれば、つないだ確定の文字。まだなら null。 */
     fun final(): Recognition? {
         val parts = parts ?: return null

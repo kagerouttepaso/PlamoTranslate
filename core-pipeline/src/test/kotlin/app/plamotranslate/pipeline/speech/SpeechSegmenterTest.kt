@@ -157,6 +157,7 @@ class SpeechSegmenterTest {
             },
             // 時計は渡した音声の長さで進める（書き起こしの遅れを、端末と同じく途中結果の間隔に効かせる）
             clock = { chunks * 100_000_000L },
+            judgesFinalTranscript = recognizer.judgesFinalTranscript,
         ).apply { this.languages = languages }
 
         private fun run(all: Boolean) {
@@ -499,6 +500,7 @@ class SpeechSegmenterTest {
      * 書き起こした音声の長さ・識別の回数・言語を指定した書き起こしの回数を覚える。
      */
     private inner class HeavyRecognizer(
+        override val judgesFinalTranscript: Boolean = false,
         /** 識別の結果を変える（受け取った音声の長さと、本来の判定から決める）。 */
         private val identifyAs: (samples: Int, lang: String?) -> String? = { _, lang -> lang },
     ) : SpeechRecognizer, LanguageIdentifier {
@@ -516,6 +518,7 @@ class SpeechSegmenterTest {
 
         override fun recognizeAs(samples: FloatArray, language: String?): Recognition {
             if (language == null) unspecified++
+            if (judgesFinalTranscript && language == null) return recognize(samples).copy(source = LanguageSource.JUDGED)
             return recognize(samples).copy(lang = language, source = LanguageSource.SPECIFIED)
         }
 
@@ -531,6 +534,25 @@ class SpeechSegmenterTest {
 
     private fun phraseSegmenter(asr: SpeechRecognizer, latency: Int = 0) =
         Harness(asr, profile, heavy = true, languages = SpeechLanguages(setOf("ja", "ko")), latencyChunks = latency)
+
+    @Test
+    fun 冒頭短文だけのカードは短文を誤分類した識別器より書き起こしの言語で確定する() {
+        val asr = HeavyRecognizer(judgesFinalTranscript = true) { _, _ -> "ko" }
+        val events = phraseSegmenter(asr).feed(Sound.JA to 1.0, Sound.SILENCE to 3.0)
+        val card = finals(events).single()
+        assertEquals("ja", card.lang)
+        assertTrue(card.text.all { it == 'あ' })
+    }
+
+    @Test
+    fun 冒頭短文を手動で区切っても書き起こしの言語で確定する() {
+        val asr = HeavyRecognizer(judgesFinalTranscript = true) { _, _ -> "ko" }
+        val speech = phraseSegmenter(asr)
+        speech.feed(Sound.JA to 1.0)
+        val card = finals(speech.cut()).single()
+        assertEquals("ja", card.lang)
+        assertTrue(card.text.all { it == 'あ' })
+    }
 
     @Test
     fun 重いモデルは文ごとに書き起こし確定でカード全体を書き起こし直さない() {
@@ -565,7 +587,7 @@ class SpeechSegmenterTest {
 
     @Test
     fun 重いモデルでも話し手の交代で区切る() {
-        val gap = finals(phraseSegmenter(HeavyRecognizer()).feed(Sound.JA to 1.5, Sound.SILENCE to 1.0, Sound.KO to 1.5, Sound.SILENCE to 3.0))
+        val gap = finals(phraseSegmenter(HeavyRecognizer(judgesFinalTranscript = true)).feed(Sound.JA to 2.5, Sound.SILENCE to 1.0, Sound.KO to 1.5, Sound.SILENCE to 3.0))
         assertEquals(listOf("ja", "ko"), gap.map { it.lang })
         assertTrue(gap[1].text.all { it == '가' })
         val live = finals(phraseSegmenter(HeavyRecognizer()).feed(Sound.JA to 3.0, Sound.KO to 4.0, Sound.SILENCE to 3.0))

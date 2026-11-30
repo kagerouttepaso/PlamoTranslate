@@ -32,6 +32,10 @@ data class SpeechLanguages(
  * 中国語の相手なら、中国語と広東語を1つの組にまとめる（同じ人の話で判定が揺れても、カードを切らない）。
  */
 object LanguageEvidence {
+    /** 認識器自身が判定した書き起こしだけを、カードの表示言語の根拠にする。 */
+    internal fun fromJudgedTranscript(recognition: Recognition, languages: SpeechLanguages): String? =
+        if (recognition.source == LanguageSource.JUDGED) of(recognition, languages) else null
+
     /** [recognition] は聞き違いの判定（[TranscriptCleanup]）の後の結果。雑音（言語が null）は根拠にならない。 */
     fun of(recognition: Recognition, languages: SpeechLanguages): String? {
         val lang = recognition.lang ?: return null

@@ -130,13 +130,19 @@ class SpeechSegmenter(
     )
 
     /** カード。[start] は聞き始めからの位置。 */
-    private class Card(val id: Long, val start: Long, minTurn: Long, val fixedLanguage: String?) {
+    private class Card(
+        val id: Long,
+        val start: Long,
+        minTurn: Long,
+        val fixedLanguage: String?,
+        judgesFinalTranscript: Boolean,
+    ) {
         /** 文の書き起こしと途中結果。 */
         val text = CardTranscript(start)
         var closing: Closing? = null
 
         /** 話し手の時系列。カードの話し手と、話し手が代わった位置は、ここだけが決める。 */
-        val track = SpeakerTrack(start, minTurn)
+        val track = SpeakerTrack(start, minTurn, deferShortOpening = judgesFinalTranscript)
 
         /** 話し手の言語（[SpeakerJudge] の組）。決まるまで null。 */
         val lang: String? get() = track.lang
@@ -304,7 +310,7 @@ class SpeechSegmenter(
         lastPartialStart = 0
     }
 
-    private fun openCard(): Card = Card(nextCard++, bufferStart, minTurnSamples, languages.specified).also {
+    private fun openCard(): Card = Card(nextCard++, bufferStart, minTurnSamples, languages.specified, judgesFinalTranscript).also {
         events.opened(it.id)
         open = it
         emit(SpeechEvent.CardOpened(it.id))
@@ -526,8 +532,7 @@ class SpeechSegmenter(
             if (rest.lang != null) {
                 transcribe(card, rest, RecognitionPriority.FINAL, "確定の残り", rest.lang) { done(it) }
             } else scores(card, rest.from, rest.end, RecognitionPriority.PHRASE_LANGUAGE, PURPOSE_REST) { scores, recognition ->
-                // 閉じた後の判定は区切らせない（[SpeakerTrack.close]）。カードの言語を決める判定（Assign）は返るが、閉じたカードには
-                // 途中結果を出さないので実行しない（[follow] を通すと、出さない言語の変化を記録に書く）
+                // 閉じたカードでは話し手の判定だけを更新する。
                 card.track.phrase(rest.from, rest.end, SpeakerJudge.decide(scores, languages, SpeakerJudge.PHRASE))
                 rest.lang = card.lang ?: fallbackLang(card)
                 if (recognition != null) done(recognition)
@@ -551,7 +556,7 @@ class SpeechSegmenter(
         val closing = card.closing ?: return
         if (events.finished(card.id)) return
         val r = card.text.final() ?: return
-        val label = card.track.label(closing.end)
+        val label = card.track.finalLabel(closing.end, r.text, card.text.finalOpening, languages)
         val lang = card.fixedLanguage ?: label ?: r.lang.takeUnless { judgesFinalTranscript }
         val waitedMs = (clock() - closing.startedAt) / 1_000_000
         if (label != card.lang) trace { "カードの表示の言語 $label（書き起こしの言語。区間と文の全体では ${card.lang}）" }
@@ -613,7 +618,7 @@ class SpeechSegmenter(
      * 指定の写しなので、根拠にしない（同じ頭の前の根拠は消える）。
      */
     private fun noteTranscript(card: Card, phrase: Phrase, r: Recognition) {
-        val judged = LanguageEvidence.of(r, languages)?.takeIf { r.source == LanguageSource.JUDGED }
+        val judged = LanguageEvidence.fromJudgedTranscript(r, languages)
         card.track.transcribed(phrase.from, phrase.end, judged)
     }
 

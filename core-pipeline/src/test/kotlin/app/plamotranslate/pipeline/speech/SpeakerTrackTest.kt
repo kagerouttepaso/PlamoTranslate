@@ -10,7 +10,7 @@ class SpeakerTrackTest {
     private fun s(seconds: Double) = (seconds * SAMPLE_RATE).toLong()
 
     /** 話し始め（0秒）のカード。同じ言語の根拠が2秒の音声にわたれば、その話し手が話したとみなす。 */
-    private fun track() = SpeakerTrack(start = 0, minTurn = s(2.0))
+    private fun track() = SpeakerTrack(start = 0, minTurn = s(2.0), deferShortOpening = true)
 
     /** [at] 秒で終わる1.5秒の区間。 */
     private fun SpeakerTrack.window(at: Double, lang: String?) = window(s(at - 1.5), s(at), lang)
@@ -127,7 +127,38 @@ class SpeakerTrackTest {
 
         // カードの頭から始まる文は、区切る前が無いので言語を替える
         val head = track().apply { assign("ja", sure = true) }
-        assertEquals(Verdict.Assign("en"), head.phrase(0.0, 1.5, "en"))
+        assertEquals(Verdict.Assign("en"), head.phrase(0.0, 2.0, "en"))
+    }
+
+    @Test
+    fun 冒頭の短文では確定せず後続の区間から話し手を決める() {
+        val t = track().apply { assign("ko", sure = false) }
+        assertEquals(Verdict.Keep, t.phrase(0.0, 1.9, "ko"))
+        assertEquals(false, t.sure)
+        t.window(3.5, "ja")
+        assertEquals(Verdict.Assign("ja"), t.window(4.0, "ja"))
+        t.window(6.0, "ko")
+        assertEquals(Verdict.Seek("ko", s(2.5), s(6.0)), t.window(6.5, "ko"))
+    }
+
+    @Test
+    fun 冒頭短文で確定の表示言語を決めるには検査を通った自動判定と全文一致が必要() {
+        val t = track().apply { assign("ja", sure = false) }
+        val opening = CardTranscript.Phrase(0, s(1.5))
+        val languages = SpeechLanguages(setOf("ja", "en"))
+        fun label(recognition: Recognition, text: String = recognition.text): String? {
+            opening.recognition = recognition
+            return t.finalLabel(s(1.5), text, opening, languages)
+        }
+        val english = Recognition("Good morning", "en", source = LanguageSource.JUDGED)
+        assertEquals("en", label(english))
+        assertEquals("ja", label(english, "Good morning everyone"))
+        assertEquals("ja", label(english.copy(source = LanguageSource.SPECIFIED)))
+        assertEquals("ja", label(english.copy(text = "おはよう")))
+        assertEquals("ja", label(english.copy(text = "Hello")))
+        assertEquals("ja", label(english.copy(text = "안녕하세요", lang = "ko")))
+        t.assign("ja", sure = true)
+        assertEquals("ja", label(english))
     }
 
     @Test
@@ -138,7 +169,7 @@ class SpeakerTrackTest {
 
         // まだ確かでなければ、届いた文で決める（言語の無いカードの残り）
         val unknown = track().apply { close() }
-        assertEquals(Verdict.Assign("en"), unknown.phrase(0.0, 1.0, "en"))
+        assertEquals(Verdict.Assign("en"), unknown.phrase(0.0, 2.0, "en"))
     }
 
     @Test
