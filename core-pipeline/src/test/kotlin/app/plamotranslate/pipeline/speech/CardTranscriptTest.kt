@@ -22,21 +22,22 @@ class CardTranscriptTest {
         text.add(second)
         text.partial(200, Recognition("今日は", "ja"))
         // 2つ目の文が届いていないので、途中結果はつながない
-        assertEquals("おはよう。", text.current()?.text)
+        assertEquals("おはよう。", text.current()?.joined?.text)
 
         second.recognition = Recognition("いい天気。", "ja")
-        assertEquals("おはよう。いい天気。今日は", text.current()?.text)
+        assertEquals("おはよう。いい天気。今日は", text.current()?.joined?.text)
 
         // 文が増えたら、前の途中結果は古い
         text.add(phrase(200, 300, "晴れ。"))
-        assertEquals("おはよう。いい天気。晴れ。", text.current()?.text)
+        assertEquals("おはよう。いい天気。晴れ。", text.current()?.joined?.text)
     }
 
     @Test
-    fun `同じ文字は続けて出さない`() {
-        assertTrue(text.show("はい"))
-        assertFalse(text.show("はい"))
-        assertFalse(text.show(""))
+    fun `文字が同じでも言語が変われば途中結果を出す`() {
+        assertTrue(text.show("はい", "ko"))
+        assertFalse(text.show("はい", "ko"))
+        assertTrue(text.show("はい", "ja"))
+        assertFalse(text.show("", "ja"))
         assertEquals("はい", text.shown)
     }
 
@@ -52,7 +53,7 @@ class CardTranscriptTest {
         assertNull(text.final())
 
         rest.recognition = Recognition("そうです。", "ja")
-        assertEquals("はい。そうです。", text.final()?.text)
+        assertEquals("はい。そうです。", text.final()?.joined?.text)
         assertEquals(100L, text.stitchedEnd)
     }
 }

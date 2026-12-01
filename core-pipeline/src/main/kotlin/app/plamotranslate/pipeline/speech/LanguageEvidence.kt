@@ -32,9 +32,34 @@ data class SpeechLanguages(
  * 中国語の相手なら、中国語と広東語を1つの組にまとめる（同じ人の話で判定が揺れても、カードを切らない）。
  */
 object LanguageEvidence {
-    /** 認識器自身が判定した書き起こしだけを、カードの表示言語の根拠にする。 */
+    /** 音声の長さで集計する表示言語の根拠は、認識器自身の判定に限る。 */
     internal fun fromJudgedTranscript(recognition: Recognition, languages: SpeechLanguages): String? =
         if (recognition.source == LanguageSource.JUDGED) of(recognition, languages) else null
+
+    /**
+     * 短い音声でも表示言語を訂正できる文。日本語はひらがなを含む仮名・漢字、韓国語は複数語のハングルで確認する。
+     * 漢字だけ、カタカナだけ、複数の言語の文字が混じる文では、文字種だけで表示言語を替えない。
+     */
+    internal fun fromConflictingTranscript(recognition: Recognition, label: String, languages: SpeechLanguages): String? {
+        val reported = recognition.lang ?: return null
+        if (languages.specified != null || recognition.source == LanguageSource.GUESSED) return null
+        val text = recognition.text
+        val counts = ScriptCounts.of(text)
+        if (counts.letters < MIN_CHARS || counts.fits(label)) return null
+
+        val lang = when {
+            counts.count(Script.JAPANESE) + counts.count(Script.HAN) == counts.letters &&
+                text.count { Character.UnicodeScript.of(it.code) == Character.UnicodeScript.HIRAGANA } >= MIN_CHARS -> "ja"
+            counts.count(Script.HANGUL) == counts.letters && HANGUL_WORDS.containsMatchIn(text) -> "ko"
+            else -> return null
+        }
+        if (languages.groups != null && lang !in languages.groups) return null
+        return when (recognition.source) {
+            LanguageSource.JUDGED -> lang.takeIf { reported == lang }
+            LanguageSource.SPECIFIED -> lang.takeUnless { counts.fits(reported) }
+            LanguageSource.GUESSED -> null
+        }
+    }
 
     /** [recognition] は聞き違いの判定（[TranscriptCleanup]）の後の結果。雑音（言語が null）は根拠にならない。 */
     fun of(recognition: Recognition, languages: SpeechLanguages): String? {
@@ -61,4 +86,6 @@ object LanguageEvidence {
 
     /** ラテン文字以外の言語の判定を根拠にする文字の数。 */
     private const val MIN_CHARS = 3
+
+    private val HANGUL_WORDS = Regex("\\p{IsHangul}+\\s+\\p{IsHangul}+")
 }

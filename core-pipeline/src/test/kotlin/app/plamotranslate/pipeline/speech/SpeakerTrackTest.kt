@@ -148,7 +148,7 @@ class SpeakerTrackTest {
         val languages = SpeechLanguages(setOf("ja", "en"))
         fun label(recognition: Recognition, text: String = recognition.text): String? {
             opening.recognition = recognition
-            return t.finalLabel(s(1.5), text, opening, languages)
+            return t.finalLabel(s(1.5), CardTranscript.Result(listOf(recognition.copy(text = text))), opening, languages)
         }
         val english = Recognition("Good morning", "en", source = LanguageSource.JUDGED)
         assertEquals("en", label(english))
@@ -191,6 +191,19 @@ class SpeakerTrackTest {
             transcribed(s(2.5), s(5.0), "ja")
         }
         assertEquals(null, even.label(Long.MAX_VALUE))
+    }
+
+    @Test
+    fun 表示言語の訂正には表示するすべての文が同じ言語を支持する必要がある() {
+        val track = track().apply { assign("ko", sure = true) }
+        val japanese = Recognition("続けて試すことにします。", "ja")
+        val korean = Recognition("이어서 이야기해요", "ko")
+        val languages = SpeechLanguages(setOf("ja", "ko"))
+        assertEquals("ja", track.label(CardTranscript.Result(listOf(japanese, japanese)), languages))
+        assertEquals("ko", track.label(CardTranscript.Result(listOf(japanese, korean)), languages))
+        assertEquals("ko", track.label(CardTranscript.Result(emptyList(), japanese), languages))
+        assertEquals("ko", track.label(CardTranscript.Result(listOf(japanese), korean), languages))
+        assertEquals("ko", track.lang)
     }
 
     @Test

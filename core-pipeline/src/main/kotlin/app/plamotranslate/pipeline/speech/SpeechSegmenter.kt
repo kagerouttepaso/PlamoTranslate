@@ -555,8 +555,9 @@ class SpeechSegmenter(
     private fun finishIfReady(card: Card) {
         val closing = card.closing ?: return
         if (events.finished(card.id)) return
-        val r = card.text.final() ?: return
-        val label = card.track.finalLabel(closing.end, r.text, card.text.finalOpening, languages)
+        val result = card.text.final() ?: return
+        val r = result.joined
+        val label = card.track.finalLabel(closing.end, result, card.text.finalOpening, languages)
         val lang = card.fixedLanguage ?: label ?: r.lang.takeUnless { judgesFinalTranscript }
         val waitedMs = (clock() - closing.startedAt) / 1_000_000
         if (label != card.lang) trace { "カードの表示の言語 $label（書き起こしの言語。区間と文の全体では ${card.lang}）" }
@@ -603,19 +604,18 @@ class SpeechSegmenter(
     }
 
     /**
-     * 書き起こした文と途中結果をつないで（[CardTranscript.current]）知らせる。同じ文字を続けて出さない（話し終わってから
-     * 区切るまでの無音の間は同じ文字が続く）。言語はカードの表示の言語（[SpeakerTrack.label]）。
+     * 書き起こした文と途中結果をつないで（[CardTranscript.current]）知らせる。文字か表示言語が変わったときに出す。
      */
     private fun showStitched(card: Card) {
-        val r = card.text.current() ?: return
-        if (!card.text.show(r.text)) return
-        emit(SpeechEvent.CardText(card.id, r.text, card.track.label() ?: r.lang))
+        val result = card.text.current() ?: return
+        val r = result.joined
+        val lang = card.fixedLanguage ?: card.track.label(result, languages) ?: r.lang
+        if (card.text.show(r.text, lang)) emit(SpeechEvent.CardText(card.id, r.text, lang))
     }
 
     /**
-     * カードの [phrase] の範囲を書き起こした結果を、話し手の時系列に書き起こしの言語の根拠として渡す。根拠になるのは、
-     * 認識器が音声から判定した言語（[LanguageSource.JUDGED]）だけ。指定した言語で書き起こした結果（Qwen3-ASR）の言語は
-     * 指定の写しなので、根拠にしない（同じ頭の前の根拠は消える）。
+     * カードの [phrase] の範囲で認識器が音声から判定した言語を、音声の長さで集計する根拠として渡す。
+     * 指定した言語での書き起こしは、同じ頭の前の根拠を消す。
      */
     private fun noteTranscript(card: Card, phrase: Phrase, r: Recognition) {
         val judged = LanguageEvidence.fromJudgedTranscript(r, languages)
@@ -650,7 +650,7 @@ class SpeechSegmenter(
     ) {
         val samples = phrase.audio ?: capture(rel(phrase.from), rel(phrase.end))
         requests.transcribe(card.id, samples, phrase.end, priority, purpose, languages, language, fallbackLang(card), paced, cancelled) { r ->
-            trace { "書き起こし（$purpose）${at(phrase.from)}〜${at(phrase.end)} 言語の指定 $language: [${r.lang}] ${r.text}" }
+            trace { "書き起こし（$purpose）${at(phrase.from)}〜${at(phrase.end)} 言語の候補 $language: [${r.lang}] ${r.source} ${r.text}" }
             then(r)
         }
     }

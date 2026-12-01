@@ -554,6 +554,64 @@ class SpeechSegmenterTest {
         assertTrue(card.text.all { it == 'あ' })
     }
 
+    /** 識別器が韓国語の交代と判定した区間を、Qwen3-ASR が日本語で書き起こす。本文には試験用の文を使う。 */
+    private fun outdoorLanguageMismatch(text: String): Harness {
+        val normal = FakeRecognizer(::soundOf)
+        val asr = object : SpeechRecognizer, LanguageIdentifier {
+            override val judgesFinalTranscript = true
+
+            override fun recognize(samples: FloatArray) = recognizeAs(samples, null)
+
+            override fun recognizeAs(samples: FloatArray, language: String?): Recognition {
+                val result = normal.recognize(samples)
+                return if (result.lang == "ko") QwenTranscript.parse("language Japanese<asr_text>$text", language) else result
+            }
+
+            override fun scores(samples: FloatArray, candidates: Set<String>?): Map<String, Float>? {
+                val voiced = samples.filter { it != Sound.SILENCE.value }
+                // 1秒の境界探索では、調べる範囲の頭の言語を返す。
+                val sample = if (samples.size == SAMPLE_RATE) voiced.firstOrNull() else voiced.lastOrNull()
+                return sample?.let { soundOf(it).lang }?.let { mapOf(it to 1f) }
+            }
+
+            override fun close() = Unit
+        }
+        return Harness(asr, profile, heavy = true, languages = SpeechLanguages(setOf("ja", "ko"), primary = "ja"))
+    }
+
+    @Test
+    fun 交代で区切った短い残りは書き起こしで確定の言語を訂正する() {
+        val text = "続けて試すことにします。"
+        val speech = outdoorLanguageMismatch(text)
+        val events = speech.feed(Sound.JA to 4.0, Sound.KO to 1.2, Sound.JA to 4.0, Sound.SILENCE to 3.0)
+        val card = finals(events).single { it.text == text }
+        assertTrue(speech.traces.toString(), speech.traces.any { it.contains("区切ると決めた（話し手の交代（話し中：ko→ja））") })
+        assertEquals(RecognitionPriority.FINAL, speech.submitted.filterIsInstance<RecognitionJob.Transcribe>()
+            .single { it.card == card.id && it.priority.urgent }.priority)
+        assertEquals("ja", card.lang)
+    }
+
+    @Test
+    fun 仮名だけの短い文は途中表示と確定の言語を訂正する() =
+        assertShortPhraseLanguage(1.7, "これでいいのかな。")
+
+    @Test
+    fun 漢字を含む短い文は途中表示と確定の言語を訂正する() =
+        assertShortPhraseLanguage(1.9, "明日また確認しよう。")
+
+    private fun assertShortPhraseLanguage(seconds: Double, text: String) {
+        val speech = outdoorLanguageMismatch(text)
+        val events = speech.feed(Sound.JA to 4.0, Sound.KO to seconds, Sound.SILENCE to 3.0)
+        val card = finals(events).single { it.text == text }
+        assertTrue(speech.traces.toString(), speech.traces.any { it == "カードの言語 ko（確か）" })
+        val jobs = speech.submitted.filterIsInstance<RecognitionJob.Transcribe>().filter { it.card == card.id }
+        val phrase = jobs.single { it.priority.urgent }
+        assertEquals(RecognitionPriority.PHRASE, phrase.priority)
+        assertTrue(phrase.language is TranscriptLanguage.Conversation)
+        assertEquals("ja", card.lang)
+        assertEquals("ja", partials(events).last { it.card == card.id && it.text == text }.lang)
+    }
+
     @Test
     fun 重いモデルは文ごとに書き起こし確定でカード全体を書き起こし直さない() {
         val asr = HeavyRecognizer()

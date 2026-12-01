@@ -67,4 +67,26 @@ class LanguageEvidenceTest {
     fun 絵文字は中身の文字に数えない() {
         assertNull(of("😀응", "ko"))
     }
+
+    @Test
+    fun 文の文字種が表示言語と明確に矛盾する場合は書き起こしの言語を採れる() {
+        val text = "明日また確認しよう。"
+        assertEquals("ja", LanguageEvidence.fromConflictingTranscript(Recognition(text, "ja"), "ko", jaKo))
+        val forced = Recognition(text, "ko", source = LanguageSource.SPECIFIED)
+        assertEquals("ja", LanguageEvidence.fromConflictingTranscript(forced, "ko", jaKo))
+        assertNull(LanguageEvidence.fromConflictingTranscript(forced.copy(lang = "ja"), "ko", jaKo))
+        assertNull(LanguageEvidence.fromConflictingTranscript(forced, "ko", jaKo.copy(specified = "ko")))
+        assertNull(LanguageEvidence.fromConflictingTranscript(forced, "ko", SpeechLanguages(setOf("ko"))))
+        assertNull(LanguageEvidence.fromConflictingTranscript(forced.copy(source = LanguageSource.GUESSED), "ko", jaKo))
+    }
+
+    @Test
+    fun 短い相づちや借用語や漢字だけの文では表示言語を上書きしない() {
+        val languages = SpeechLanguages(setOf("ja", "ko", "zh"), separateChinese = true)
+        for (text in listOf("うん。", "はい。", "東京だ。", "コンピューター", "会社変更", "继续讨论", "これは 한국어")) {
+            assertNull(text, LanguageEvidence.fromConflictingTranscript(Recognition(text, "ja"), "ko", languages))
+        }
+        assertNull(LanguageEvidence.fromConflictingTranscript(Recognition("컴퓨터", "ko"), "ja", languages))
+        assertEquals("ko", LanguageEvidence.fromConflictingTranscript(Recognition("이어서 이야기해요", "ko"), "ja", languages))
+    }
 }

@@ -23,9 +23,15 @@ internal class CardTranscript(private val start: Long) {
     private var tail: Recognition? = null
     private var tailFrom = 0L
 
-    /** 直前に出した途中結果の文字。 */
+    /** 直前に出した途中結果の文字と言語。 */
     var shown = ""
         private set
+    private var shownLanguage: String? = null
+
+    /** 表示する文字と、その文字を構成する認識結果。 */
+    class Result(val phrases: List<Recognition>, val partial: Recognition? = null) {
+        val joined = TranscriptJoin.stitch(phrases + listOfNotNull(partial))
+    }
 
     /** 区切ると決めたときの部品（文と区切った残り）。区切るまで null。 */
     private var parts: List<Phrase>? = null
@@ -54,7 +60,7 @@ internal class CardTranscript(private val start: Long) {
      * 今出す途中の文字：書き起こした文（届いた分だけ、頭から続くもの）と、まだ終わっていない文の途中結果をつなぐ。
      * 途中結果は、最後の文の後ろを書き起こしたものだけをつなぐ（文が増えたら古い）。何も無ければ null。
      */
-    fun current(): Recognition? {
+    fun current(): Result? {
         val done = mutableListOf<Recognition>()
         var complete = true
         for (p in list) {
@@ -65,15 +71,15 @@ internal class CardTranscript(private val start: Long) {
             }
             done += r
         }
-        val tail = tail
-        if (complete && tail != null && tailFrom == stitchedEnd) done += tail
-        return if (done.isEmpty()) null else TranscriptJoin.stitch(done)
+        val partial = tail.takeIf { complete && tailFrom == stitchedEnd }
+        return if (done.isEmpty() && partial == null) null else Result(done, partial)
     }
 
-    /** [text] を途中結果として出すか（空でなく、直前に出したものと違う）。出すなら出したものとして覚える。 */
-    fun show(text: String): Boolean {
-        if (text.isEmpty() || text == shown) return false
+    /** 文字か言語が変わった途中結果を出す。空の文字は出さない。 */
+    fun show(text: String, language: String?): Boolean {
+        if (text.isEmpty() || (text == shown && language == shownLanguage)) return false
         shown = text
+        shownLanguage = language
         return true
     }
 
@@ -91,9 +97,9 @@ internal class CardTranscript(private val start: Long) {
     val finalOpening: Phrase? get() = parts?.firstOrNull()
 
     /** 区切ると決め、部品の書き起こしがすべて届いていれば、つないだ確定の文字。まだなら null。 */
-    fun final(): Recognition? {
+    fun final(): Result? {
         val parts = parts ?: return null
         if (parts.any { it.recognition == null }) return null
-        return TranscriptJoin.stitch(parts.mapNotNull { it.recognition })
+        return Result(parts.mapNotNull { it.recognition })
     }
 }

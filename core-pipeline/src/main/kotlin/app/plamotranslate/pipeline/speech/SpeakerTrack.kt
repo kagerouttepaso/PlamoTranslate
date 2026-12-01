@@ -32,7 +32,8 @@ package app.plamotranslate.pipeline.speech
  *   表示の言語に使えるが、区切る前の範囲の多数決は、2人をまたぐと少ない方の話し手を消す（設計の原則の7）。
  *
  * 根拠の優先度は用途ごとに決まる：区切る位置と [lang]（書き起こす言語の指定）は 区間の連続区間 ＞ 文の全体、
- * 表示の言語（[label]）は 書き起こしの言語 ＞ [lang]。確定したカードの言語の利用者の指定は、会話の中核
+ * 表示の言語（[label]）は 書き起こしの言語 ＞ [lang]。文の文字種が表示言語と矛盾すれば、表示だけを訂正できる。
+ * 確定したカードの言語の利用者の指定は、会話の中核
  * （`ConversationSession`）が受ける（カードを閉じた後なので、この時系列は無い）。
  *
  * 位置は聞き始めからのサンプル数。[start] はカードの始まり、[minTurn] はサンプル数。
@@ -206,18 +207,27 @@ class SpeakerTrack(
     /** 今までの根拠でのカードの表示の言語（話し中のカード）。 */
     fun label(): String? = label(Long.MAX_VALUE)
 
+    /** 表示する文がすべて同じ言語への訂正を支持するとき、その言語を使う。 */
+    internal fun label(result: CardTranscript.Result, languages: SpeechLanguages, end: Long = Long.MAX_VALUE): String? {
+        val label = label(end) ?: return null
+        if (!result.partial?.text.isNullOrEmpty()) return label
+        return result.phrases.asSequence().filter { it.text.isNotEmpty() }
+            .map { LanguageEvidence.fromConflictingTranscript(it, label, languages) }
+            .distinct().singleOrNull() ?: label
+    }
+
     /**
      * 確定の表示言語。話し手がまだ仮で、確定全文と冒頭短文が一致するときは、
      * 認識器自身が判定し、文字種・語数・会話言語の検査を通った言語を使う。
      */
-    internal fun finalLabel(end: Long, text: String, opening: CardTranscript.Phrase?, languages: SpeechLanguages): String? {
+    internal fun finalLabel(end: Long, result: CardTranscript.Result, opening: CardTranscript.Phrase?, languages: SpeechLanguages): String? {
         if (!sure && opening != null && isShortOpening(opening.from, opening.end)) {
             val recognition = opening.recognition
-            if (recognition != null && recognition.text == text) {
+            if (recognition != null && recognition.text == result.joined.text) {
                 LanguageEvidence.fromJudgedTranscript(recognition, languages)?.let { return it }
             }
         }
-        return label(end)
+        return label(result, languages, end)
     }
 
     /** 区間を連続区間に足す。最後の連続区間と同じ言語なら伸ばし、違えば新しい連続区間を始める。 */
