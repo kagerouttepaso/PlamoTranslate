@@ -148,7 +148,7 @@ class SpeakerTrackTest {
         val languages = SpeechLanguages(setOf("ja", "en"))
         fun label(recognition: Recognition, text: String = recognition.text): String? {
             opening.recognition = recognition
-            return t.finalLabel(s(1.5), CardTranscript.Result(listOf(recognition.copy(text = text))), opening, languages)
+            return t.finalLabel(s(1.5), CardTranscript.Result(listOf(recognition.copy(text = text))), opening, languages)?.lang
         }
         val english = Recognition("Good morning", "en", source = LanguageSource.JUDGED)
         assertEquals("en", label(english))
@@ -159,6 +159,17 @@ class SpeakerTrackTest {
         assertEquals("ja", label(english.copy(text = "안녕하세요", lang = "ko")))
         t.assign("ja", sure = true)
         assertEquals("ja", label(english))
+    }
+
+    @Test
+    fun 冒頭短文の確定を文字種訂正より優先する() {
+        val t = track().apply { assign("ja", sure = false) }
+        val korean = Recognition("이어서 이야기해요", "ko")
+        val opening = CardTranscript.Phrase(0, s(1.5)).apply { recognition = korean }
+        val result = CardTranscript.Result(listOf(korean))
+        val languages = SpeechLanguages(setOf("ja", "ko"))
+        assertEquals(SpeakerTrack.Label("ko", LanguageSource.JUDGED), t.label(result, languages))
+        assertEquals(SpeakerTrack.Label("ko"), t.finalLabel(s(1.5), result, opening, languages))
     }
 
     @Test
@@ -194,15 +205,17 @@ class SpeakerTrackTest {
     }
 
     @Test
-    fun 表示言語の訂正には表示するすべての文が同じ言語を支持する必要がある() {
+    fun 表示言語の訂正には書き起こし済みのすべての文が同じ言語を支持する必要がある() {
         val track = track().apply { assign("ko", sure = true) }
         val japanese = Recognition("続けて試すことにします。", "ja")
         val korean = Recognition("이어서 이야기해요", "ko")
         val languages = SpeechLanguages(setOf("ja", "ko"))
-        assertEquals("ja", track.label(CardTranscript.Result(listOf(japanese, japanese)), languages))
-        assertEquals("ko", track.label(CardTranscript.Result(listOf(japanese, korean)), languages))
-        assertEquals("ko", track.label(CardTranscript.Result(emptyList(), japanese), languages))
-        assertEquals("ko", track.label(CardTranscript.Result(listOf(japanese), korean), languages))
+        assertEquals(SpeakerTrack.Label("ja", LanguageSource.JUDGED), track.label(CardTranscript.Result(listOf(japanese, japanese)), languages))
+        assertEquals(SpeakerTrack.Label("ko"), track.label(CardTranscript.Result(listOf(japanese, korean)), languages))
+        assertEquals(SpeakerTrack.Label("ko"), track.label(CardTranscript.Result(emptyList(), japanese), languages))
+        assertEquals(SpeakerTrack.Label("ja", LanguageSource.JUDGED), track.label(CardTranscript.Result(listOf(japanese), korean), languages))
+        val specified = japanese.copy(lang = "ko", source = LanguageSource.SPECIFIED)
+        assertEquals(SpeakerTrack.Label("ja", LanguageSource.SPECIFIED), track.label(CardTranscript.Result(listOf(japanese, specified)), languages))
         assertEquals("ko", track.lang)
     }
 

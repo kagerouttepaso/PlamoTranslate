@@ -557,10 +557,12 @@ class SpeechSegmenter(
         if (events.finished(card.id)) return
         val result = card.text.final() ?: return
         val r = result.joined
-        val label = card.track.finalLabel(closing.end, result, card.text.finalOpening, languages)
-        val lang = card.fixedLanguage ?: label ?: r.lang.takeUnless { judgesFinalTranscript }
+        val label = if (card.fixedLanguage == null) card.track.finalLabel(closing.end, result, card.text.finalOpening, languages) else null
+        val lang = card.fixedLanguage ?: label?.lang ?: r.lang.takeUnless { judgesFinalTranscript }
         val waitedMs = (clock() - closing.startedAt) / 1_000_000
-        if (label != card.lang) trace { "カードの表示の言語 $label（書き起こしの言語。区間と文の全体では ${card.lang}）" }
+        if (label != null && label.lang != card.lang) {
+            trace { "カードの表示の言語 ${label.lang}（書き起こしの言語。区間と文の全体では ${card.lang}）" }
+        }
         trace { "確定（${closing.reason}）${at(closing.start)}〜${at(closing.end)}: [$lang] ${r.text} ／ 直前の途中 ${card.text.shown}（区切ってから${waitedMs}ms）" }
         val utterance = r.text.takeIf { it.isNotEmpty() }?.let { text ->
             Utterance(
@@ -570,6 +572,10 @@ class SpeechSegmenter(
                 startMs = closing.start.coerceAtLeast(0) * 1000 / SAMPLE_RATE,
                 durationMs = (closing.end - closing.start) * 1000 / SAMPLE_RATE,
                 recognizeMs = waitedMs,
+                scriptLanguageSource = label?.scriptCorrectionSource ?: LanguageSource.SPECIFIED.takeIf {
+                    // 話し手が未判定なら、訳す向きを決めるときに本文の文字種を使う。
+                    lang == null && result.phrases.any { it.text.isNotEmpty() && it.source == LanguageSource.SPECIFIED }
+                },
             )
         }
         if (utterance != null) retain(card.id, closing.audio)
@@ -594,8 +600,8 @@ class SpeechSegmenter(
         card.partialInFlight = true
         transcribe(card, phrase, RecognitionPriority.PARTIAL, "途中", lang, paced = true, cancelled = { card.partialInFlight = false }) { r ->
             card.partialInFlight = false
-            if (card !== open || card.lang != lang) return@transcribe
-            noteTranscript(card, phrase, r)
+            if (card !== open || card.lang != lang || fromAbs != card.text.stitchedEnd) return@transcribe
+            noteTranscript(card, phrase, r, completed = false)
             lastPartial = r
             lastPartialStart = fromAbs
             card.text.partial(fromAbs, r)
@@ -609,7 +615,7 @@ class SpeechSegmenter(
     private fun showStitched(card: Card) {
         val result = card.text.current() ?: return
         val r = result.joined
-        val lang = card.fixedLanguage ?: card.track.label(result, languages) ?: r.lang
+        val lang = card.fixedLanguage ?: card.track.label(result, languages)?.lang ?: r.lang
         if (card.text.show(r.text, lang)) emit(SpeechEvent.CardText(card.id, r.text, lang))
     }
 
@@ -617,9 +623,9 @@ class SpeechSegmenter(
      * カードの [phrase] の範囲で認識器が音声から判定した言語を、音声の長さで集計する根拠として渡す。
      * 指定した言語での書き起こしは、同じ頭の前の根拠を消す。
      */
-    private fun noteTranscript(card: Card, phrase: Phrase, r: Recognition) {
+    private fun noteTranscript(card: Card, phrase: Phrase, r: Recognition, completed: Boolean = true) {
         val judged = LanguageEvidence.fromJudgedTranscript(r, languages)
-        card.track.transcribed(phrase.from, phrase.end, judged)
+        card.track.transcribed(phrase.from, phrase.end, judged, completed)
     }
 
     /**

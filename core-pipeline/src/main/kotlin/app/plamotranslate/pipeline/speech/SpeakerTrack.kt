@@ -177,26 +177,27 @@ class SpeakerTrack(
     private fun isShortOpening(from: Long, to: Long) = deferShortOpening && from == start && to - from < minTurn
 
     /** 書き起こしの言語の根拠。頭の位置ごとに1つ（同じ頭から書き起こし直したら、新しい方に置き換える）。 */
-    private class Transcript(val to: Long, val lang: String)
+    private class Transcript(val to: Long, val lang: String, val completed: Boolean)
 
     private val transcripts = HashMap<Long, Transcript>()
 
     /**
      * [from]〜[to] を書き起こし、認識器が言語を [judged] と判定した（話し手の根拠にならなければ null）。同じ頭の前の根拠を置き換える：
      * 途中結果は同じ頭から伸びていき、文や区切った残りは、同じ頭の途中結果を書き起こし直したものになる。
+     * [completed] は文や区切った残りの結果なら true、途中結果なら false。
      */
-    fun transcribed(from: Long, to: Long, judged: String?) {
-        if (judged == null) transcripts.remove(from) else transcripts[from] = Transcript(to, judged)
+    fun transcribed(from: Long, to: Long, judged: String?, completed: Boolean = true) {
+        if (judged == null) transcripts.remove(from) else transcripts[from] = Transcript(to, judged, completed)
     }
 
     /**
      * カードの表示の言語（[end] までの範囲）。書き起こしの言語の根拠を音声の長さで数え、一番長い言語が [minTurn] 以上で、
      * 根拠の半分を超えればその言語。届かなければ [lang]（区間と文の全体で決めた話し手）。
      */
-    fun label(end: Long): String? {
+    fun label(end: Long, includePartial: Boolean = true): String? {
         val totals = HashMap<String, Long>()
         for ((from, t) in transcripts) {
-            if (from >= end) continue
+            if (from >= end || (!includePartial && !t.completed)) continue
             val length = minOf(t.to, end) - from
             if (length > 0) totals[t.lang] = (totals[t.lang] ?: 0) + length
         }
@@ -207,24 +208,33 @@ class SpeakerTrack(
     /** 今までの根拠でのカードの表示の言語（話し中のカード）。 */
     fun label(): String? = label(Long.MAX_VALUE)
 
-    /** 表示する文がすべて同じ言語への訂正を支持するとき、その言語を使う。 */
-    internal fun label(result: CardTranscript.Result, languages: SpeechLanguages, end: Long = Long.MAX_VALUE): String? {
-        val label = label(end) ?: return null
-        if (!result.partial?.text.isNullOrEmpty()) return label
-        return result.phrases.asSequence().filter { it.text.isNotEmpty() }
-            .map { LanguageEvidence.fromConflictingTranscript(it, label, languages) }
-            .distinct().singleOrNull() ?: label
+    /** 文字種で訂正した場合は、訂正に使った文の言語の出どころも残す。 */
+    internal data class Label(val lang: String, val scriptCorrectionSource: LanguageSource? = null)
+
+    /** 文字種の訂正は書き起こし済みの文で決める。末尾の途中結果の文字と集計は、次の文が確定するまで訂正の判定から外す。 */
+    internal fun label(result: CardTranscript.Result, languages: SpeechLanguages, end: Long = Long.MAX_VALUE): Label? {
+        val completedLabel = label(end, includePartial = false)
+        if (completedLabel != null) {
+            val phrases = result.phrases.filter { it.text.isNotEmpty() }
+            val corrected = phrases.map { LanguageEvidence.fromConflictingTranscript(it, completedLabel, languages) }
+                .distinct().singleOrNull()
+            if (corrected != null) {
+                val source = if (phrases.any { it.source == LanguageSource.SPECIFIED }) LanguageSource.SPECIFIED else LanguageSource.JUDGED
+                return Label(corrected, source)
+            }
+        }
+        return label(end)?.let { Label(it) }
     }
 
     /**
      * 確定の表示言語。話し手がまだ仮で、確定全文と冒頭短文が一致するときは、
      * 認識器自身が判定し、文字種・語数・会話言語の検査を通った言語を使う。
      */
-    internal fun finalLabel(end: Long, result: CardTranscript.Result, opening: CardTranscript.Phrase?, languages: SpeechLanguages): String? {
+    internal fun finalLabel(end: Long, result: CardTranscript.Result, opening: CardTranscript.Phrase?, languages: SpeechLanguages): Label? {
         if (!sure && opening != null && isShortOpening(opening.from, opening.end)) {
             val recognition = opening.recognition
             if (recognition != null && recognition.text == result.joined.text) {
-                LanguageEvidence.fromJudgedTranscript(recognition, languages)?.let { return it }
+                LanguageEvidence.fromJudgedTranscript(recognition, languages)?.let { return Label(it) }
             }
         }
         return label(result, languages, end)

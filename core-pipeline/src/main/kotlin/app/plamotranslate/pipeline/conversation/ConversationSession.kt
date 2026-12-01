@@ -447,7 +447,8 @@ class ConversationSession(
     }
 
     private fun onUtterance(utterance: Utterance, specifiedLanguage: Language?, card: LiveSpeech?) {
-        val direction = specifiedLanguage?.let(router::routeChosen) ?: router.route(utterance.text, utterance.lang)
+        val direction = specifiedLanguage?.let(router::routeChosen)
+            ?: router.route(utterance.text, utterance.lang, utterance.scriptLanguageSource)
         val turn = Turn(
             id = nextTurnId++,
             direction = direction,

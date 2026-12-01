@@ -3,6 +3,7 @@ package app.plamotranslate.pipeline.conversation
 import app.plamotranslate.llm.Language
 import app.plamotranslate.llm.isChinese
 import app.plamotranslate.llm.sameAs
+import app.plamotranslate.pipeline.speech.LanguageSource
 import app.plamotranslate.pipeline.speech.ScriptCounts
 import app.plamotranslate.pipeline.speech.ScriptLanguage
 import app.plamotranslate.pipeline.speech.SpeechLanguages
@@ -54,7 +55,7 @@ data class Direction(val source: Language, val target: Language?, val mine: Bool
  * 言語の状態と、発話ごとの訳す方向（docs/設計/会話翻訳.md「言語の判定と訳す方向」）。
  * 会話の話し手は自分と相手の2人なので、状態は2段だけにする。
  * - 相手不明（自動の始まり）：音声認識は、自分の言語か、聞けるほかの言語（[heard]）のどれかを決める。
- * - 相手確定：相手を固定したときは最初から。自動では、相手の発話が1回確定したら、その言語を相手にする。音声認識は自分と相手の2択。
+ * - 相手確定：相手を固定したときは最初から。自動では、相手の言語を確定できる発話が届いたら、その言語を相手にする。音声認識は自分と相手の2択。
  * 相手確定の後は、利用者が相手の言語を選び直すときだけ変わる（誤って決まったら選び直す。2026-11-15、作者の判断）。
  * 自分の言語の発話は相手の言語へ、それ以外は自分の言語へ訳す。相手不明の間の自分の発話は訳さない（相手が決まったら、会話の側がさかのぼって訳す）。
  *
@@ -113,8 +114,11 @@ class LanguageRouter(
     val speechLanguages: SpeechLanguages
         get() = SpeechLanguages(conversation.mapTo(HashSet()) { speechGroup(it) }, separateChinese = chinese, primary = speechGroup(self))
 
-    /** 確定した発話の方向を決める。自動で相手不明なら、相手の発話の言語を相手にする。 */
-    fun route(text: String, langCode: String?): Direction = confirm(preview(text, langCode))
+    /** 確定した発話の方向を決める。言語を指定した文から得た文字種の根拠は、そのカードの訳す方向だけに使う。 */
+    fun route(text: String, langCode: String?, scriptLanguageSource: LanguageSource? = null): Direction {
+        val direction = preview(text, langCode)
+        return if (scriptLanguageSource == LanguageSource.SPECIFIED) direction else confirm(direction)
+    }
 
     /** 明示された発話者の言語で確定する。 */
     internal fun routeChosen(language: Language): Direction = confirm(chosen(language))

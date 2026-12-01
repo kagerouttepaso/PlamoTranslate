@@ -1,7 +1,14 @@
 package app.plamotranslate.pipeline.speech
 
+import app.plamotranslate.llm.Language
+import app.plamotranslate.pipeline.conversation.ConversationSession
+import app.plamotranslate.pipeline.conversation.ConversationSession.Effect
+import app.plamotranslate.pipeline.conversation.ConversationSession.Event
+import app.plamotranslate.pipeline.conversation.Direction
+import app.plamotranslate.pipeline.conversation.PartnerMode
 import app.plamotranslate.pipeline.speech.SpeechEngine.Companion.SAMPLE_RATE
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -555,7 +562,7 @@ class SpeechSegmenterTest {
     }
 
     /** 識別器が韓国語の交代と判定した区間を、Qwen3-ASR が日本語で書き起こす。本文には試験用の文を使う。 */
-    private fun outdoorLanguageMismatch(text: String): Harness {
+    private fun outdoorLanguageMismatch(text: () -> String): Harness {
         val normal = FakeRecognizer(::soundOf)
         val asr = object : SpeechRecognizer, LanguageIdentifier {
             override val judgesFinalTranscript = true
@@ -564,7 +571,7 @@ class SpeechSegmenterTest {
 
             override fun recognizeAs(samples: FloatArray, language: String?): Recognition {
                 val result = normal.recognize(samples)
-                return if (result.lang == "ko") QwenTranscript.parse("language Japanese<asr_text>$text", language) else result
+                return if (result.lang == "ko") QwenTranscript.parse(text(), language) else result
             }
 
             override fun scores(samples: FloatArray, candidates: Set<String>?): Map<String, Float>? {
@@ -582,7 +589,7 @@ class SpeechSegmenterTest {
     @Test
     fun 交代で区切った短い残りは書き起こしで確定の言語を訂正する() {
         val text = "続けて試すことにします。"
-        val speech = outdoorLanguageMismatch(text)
+        val speech = outdoorLanguageMismatch { "language Japanese<asr_text>$text" }
         val events = speech.feed(Sound.JA to 4.0, Sound.KO to 1.2, Sound.JA to 4.0, Sound.SILENCE to 3.0)
         val card = finals(events).single { it.text == text }
         assertTrue(speech.traces.toString(), speech.traces.any { it.contains("区切ると決めた（話し手の交代（話し中：ko→ja））") })
@@ -600,7 +607,7 @@ class SpeechSegmenterTest {
         assertShortPhraseLanguage(1.9, "明日また確認しよう。")
 
     private fun assertShortPhraseLanguage(seconds: Double, text: String) {
-        val speech = outdoorLanguageMismatch(text)
+        val speech = outdoorLanguageMismatch { "language Japanese<asr_text>$text" }
         val events = speech.feed(Sound.JA to 4.0, Sound.KO to seconds, Sound.SILENCE to 3.0)
         val card = finals(events).single { it.text == text }
         assertTrue(speech.traces.toString(), speech.traces.any { it == "カードの言語 ko（確か）" })
@@ -610,6 +617,83 @@ class SpeechSegmenterTest {
         assertTrue(phrase.language is TranscriptLanguage.Conversation)
         assertEquals("ja", card.lang)
         assertEquals("ja", partials(events).last { it.card == card.id && it.text == text }.lang)
+    }
+
+    @Test
+    fun 次の文の途中結果が届いても訂正した向きと途中訳を保ち文が確定したら見直す() {
+        val first = "明日また確認しよう。"
+        val second = "여기서 다시 이야기해요"
+        var output = "language Japanese<asr_text>$first"
+        val speech = outdoorLanguageMismatch { output }
+        val session = ConversationSession(PartnerMode.KOREAN).apply { handle(Event.Started) }
+        val events = speech.feed(Sound.JA to 4.0, Sound.KO to 1.5, Sound.SILENCE to 1.0)
+        val corrected = partials(events).last { it.text == first }
+        assertEquals("ja", corrected.lang)
+        session.handle(Event.Speech(SpeechEvent.CardOpened(corrected.card)))
+        val translation = session.handle(Event.Speech(corrected)).filterIsInstance<Effect.TranslatePartial>().single()
+        session.handle(Event.PartialDone(translation.requestId, "내일 다시 확인하자."))
+
+        output = "language Korean<asr_text>$second"
+        val draft = partials(speech.feed(Sound.KO to 1.0)).last { it.card == corrected.card && second in it.text }
+        session.handle(Event.Speech(draft))
+        assertEquals("ja", draft.lang)
+        assertEquals("내일 다시 확인하자.", session.listeningCards.single().translation)
+
+        val completed = speech.feed(Sound.SILENCE to 3.0)
+        assertEquals("ko", partials(completed).last { it.card == corrected.card && second in it.text }.lang)
+        assertEquals("ko", finals(completed).single { it.id == corrected.card }.lang)
+    }
+
+    @Test
+    fun 日本語指定の書き直しにハングルの文が出ても相手の言語は確定しない() {
+        val korean = "이어서 이야기해요"
+        val requests = mutableListOf<String?>()
+        val asr = object : SpeechRecognizer, LanguageIdentifier {
+            override val judgesFinalTranscript = true
+            override fun recognize(samples: FloatArray) = recognizeAs(samples, null)
+            override fun recognizeAs(samples: FloatArray, language: String?): Recognition {
+                requests += language
+                val output = if (language == null) "language Chinese<asr_text>继续讨论" else "language Korean<asr_text>$korean"
+                return QwenTranscript.parse(output, language)
+            }
+            override fun scores(samples: FloatArray, candidates: Set<String>?) = mapOf("ja" to 1f)
+            override fun close() = Unit
+        }
+        // 話し手が決まっているカードの訂正と、話し手が未判定の短文での文字種判定を通す。
+        for ((seconds, lang) in listOf(2.5 to "ko", 1.4 to null)) {
+            val session = ConversationSession(self = Language.JA).apply { handle(Event.Started) }
+            val speech = Harness(asr, profile, heavy = true, languages = session.speechLanguages)
+            val events = speech.feed(Sound.JA to seconds, Sound.SILENCE to 3.0)
+            assertEquals(listOf(null, "ja"), requests.takeLast(2))
+            val card = finals(events).single()
+            assertEquals(korean, card.text)
+            assertEquals(lang, card.lang)
+            assertEquals(LanguageSource.SPECIFIED, card.scriptLanguageSource)
+            events.forEach { session.handle(Event.Speech(it)) }
+            assertEquals(Direction(Language.KO, Language.JA, mine = false), session.turns.single().direction)
+            assertNull(session.partner)
+        }
+    }
+
+    @Test
+    fun SenseVoiceの短い確定文でも文字種で表示言語を訂正する() {
+        val korean = "이어서 이야기해요"
+        val asr = object : SpeechRecognizer {
+            override fun recognize(samples: FloatArray): Recognition =
+                if (samples.size <= SAMPLE_RATE * 16 / 10) Recognition("こういうこと", "ja") else Recognition(korean, "ko")
+            override fun close() = Unit
+        }
+        val session = ConversationSession().apply { handle(Event.Started) }
+        val speech = Harness(asr, profile.copy(cardLanguageSeconds = 0.5f), heavy = false, languages = session.speechLanguages)
+        val live = speech.feed(Sound.KO to 1.8)
+        assertTrue(speech.traces.any { it.startsWith("カードの言語 ja") })
+        val completed = speech.cut()
+        val card = finals(completed).single()
+        assertEquals(korean, card.text)
+        assertEquals("ko", card.lang)
+        assertEquals(LanguageSource.JUDGED, card.scriptLanguageSource)
+        (live + completed).forEach { session.handle(Event.Speech(it)) }
+        assertEquals(Language.KO, session.partner)
     }
 
     @Test

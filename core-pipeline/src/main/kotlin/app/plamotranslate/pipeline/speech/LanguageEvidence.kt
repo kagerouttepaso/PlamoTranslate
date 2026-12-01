@@ -37,7 +37,7 @@ object LanguageEvidence {
         if (recognition.source == LanguageSource.JUDGED) of(recognition, languages) else null
 
     /**
-     * 短い音声でも表示言語を訂正できる文。日本語はひらがなを含む仮名・漢字、韓国語は複数語のハングルで確認する。
+     * 短い音声でも表示言語を訂正できる文。日本語はひらがなを含む仮名・漢字、韓国語は空白や句読点で分かれた複数語のハングルで確認する。
      * 漢字だけ、カタカナだけ、複数の言語の文字が混じる文では、文字種だけで表示言語を替えない。
      */
     internal fun fromConflictingTranscript(recognition: Recognition, label: String, languages: SpeechLanguages): String? {
@@ -87,5 +87,5 @@ object LanguageEvidence {
     /** ラテン文字以外の言語の判定を根拠にする文字の数。 */
     private const val MIN_CHARS = 3
 
-    private val HANGUL_WORDS = Regex("\\p{IsHangul}+\\s+\\p{IsHangul}+")
+    private val HANGUL_WORDS = Regex("\\p{IsHangul}+[\\s\\p{Z}\\p{P}]+\\p{IsHangul}+")
 }

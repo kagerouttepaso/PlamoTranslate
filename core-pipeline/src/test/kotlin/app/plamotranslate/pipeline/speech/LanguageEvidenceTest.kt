@@ -89,4 +89,14 @@ class LanguageEvidenceTest {
         assertNull(LanguageEvidence.fromConflictingTranscript(Recognition("컴퓨터", "ko"), "ja", languages))
         assertEquals("ko", LanguageEvidence.fromConflictingTranscript(Recognition("이어서 이야기해요", "ko"), "ja", languages))
     }
+
+    @Test
+    fun 韓国語の文字種訂正では句読点で分かれたハングルも別の語として数える() {
+        for (text in listOf("네, 감사합니다", "네。감사합니다", "네　감사합니다")) {
+            assertEquals(text, "ko", LanguageEvidence.fromConflictingTranscript(Recognition(text, "ko"), "ja", jaKo))
+        }
+        val oneWord = Recognition("감사합니다.", "ko")
+        assertNull(LanguageEvidence.fromConflictingTranscript(oneWord, "ja", jaKo))
+        assertEquals("ko", LanguageEvidence.fromJudgedTranscript(oneWord, jaKo))
+    }
 }

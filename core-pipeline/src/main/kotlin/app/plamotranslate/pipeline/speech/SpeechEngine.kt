@@ -18,6 +18,8 @@ data class Utterance(
     val durationMs: Long,
     /** 発話の終わりを検出してから認識が終わるまでの時間。 */
     val recognizeMs: Long,
+    /** 表示言語を文字種で決める場合の本文の出どころ。根拠に言語を指定した文が含まれれば [LanguageSource.SPECIFIED]。 */
+    val scriptLanguageSource: LanguageSource? = null,
 )
 
 /**
