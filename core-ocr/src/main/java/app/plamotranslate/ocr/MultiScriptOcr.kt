@@ -47,40 +47,94 @@ class MultiScriptOcr(private val paddleDir: File? = null, private val compute: O
     }
 
     override suspend fun recognize(bitmap: Bitmap, language: OcrLanguage): List<OcrLine> =
-        compute.exclusive { dispatcher -> read(dispatcher, bitmap, Recognizers.of(language)) }
+        compute.exclusive { dispatcher -> read(dispatcher, bitmap, Recognizers.of(language)).lines }
 
     /**
      * 白縁取り・白抜きの文字にも強く読む（画面翻訳の動く画面のモード。[OutlinedText]）。元の画像と、RGBの最小値を取った画像を
      * 並べて読み、行ごとに崩れの少ない方を採る。文字認識が1回分多くかかる。最小値の画像には重い認識器（PP-OCR）を使わない。
      */
-    suspend fun recognizeOutlined(bitmap: Bitmap, language: OcrLanguage): List<OcrLine> = compute.exclusive { dispatcher -> coroutineScope {
-        val use = Recognizers.of(language)
+    suspend fun recognizeOutlined(bitmap: Bitmap, language: OcrLanguage): List<OcrLine> =
+        compute.exclusive { dispatcher -> readOutlined(dispatcher, bitmap, Recognizers.of(language), trace = false).lines }
+
+    /** 画面上のデバッグ表示向けに、認識器ごとの候補と最終行を返す。 */
+    suspend fun recognizeWithTrace(bitmap: Bitmap, language: OcrLanguage, outlined: Boolean = false): OcrTraceResult =
+        compute.exclusive { dispatcher ->
+            val use = Recognizers.of(language)
+            if (outlined) readOutlined(dispatcher, bitmap, use, trace = true)
+            else read(dispatcher, bitmap, use, trace = true).let { OcrTraceResult(it.lines, it.candidates(it.lines), it.detSize) }
+        }
+
+    private suspend fun readOutlined(dispatcher: CoroutineDispatcher, bitmap: Bitmap, use: Set<Source>, trace: Boolean): OcrTraceResult = coroutineScope {
         // 束ねた後のブロックで比べると、言語の違う行が一緒に束ねられて比べられなかった（2026-11-12）ので、行ごとに比べる
-        val primary = async { read(dispatcher, bitmap, use) }
+        val primary = async { read(dispatcher, bitmap, use, trace = trace) }
         val variant = async(dispatcher) {
             val white = OutlinedText.whiteness(bitmap)
             try {
-                read(dispatcher, white, use, light = true)
+                read(dispatcher, white, use, light = true, trace = trace)
             } finally {
                 white.recycle()
             }
         }
-        OutlinedText.pick(primary.await(), variant.await())
-    } }
+        val original = primary.await()
+        val alternate = variant.await()
+        val lines = OutlinedText.pick(original.lines, alternate.lines)
+        val candidates = if (trace) original.candidates(lines) + alternate.candidates(lines, labelSuffix = "・白縁") else emptyList()
+        OcrTraceResult(lines, candidates, original.detSize)
+    }
 
     /** [light] なら重い認識器（[LineReader.heavy]）を使わない。 */
-    private suspend fun read(dispatcher: CoroutineDispatcher, bitmap: Bitmap, use: Set<Source>, light: Boolean = false): List<OcrLine> = coroutineScope {
+    private suspend fun read(
+        dispatcher: CoroutineDispatcher,
+        bitmap: Bitmap,
+        use: Set<Source>,
+        light: Boolean = false,
+        trace: Boolean = false,
+    ): OcrPass = coroutineScope {
         val readings = readers.value.filter { r -> r.sources.any { it in use } && !(light && r.heavy) }
             .map { reader ->
                 async(dispatcher) {
-                    reader.read(bitmap, use)
+                    if (trace) reader.readForTrace(bitmap, use) else reader.read(bitmap, use)
                 }
             }
             .awaitAll()
-        BlockMerger.merge(
-            read = readings.fold(mapOf()) { acc, r -> acc + r.lines },
+        val combined = readings.fold(mapOf<Source, List<Candidate>>()) { acc, r -> acc + r.lines }
+        val lines = BlockMerger.merge(
+            read = combined,
             glyphs = readings.flatMap { it.glyphs },
         )
+        OcrPass(
+            lines,
+            if (trace) combined else emptyMap(),
+            if (trace) readings.firstNotNullOfOrNull { it.detSize } else null,
+        )
+    }
+
+    private class OcrPass(
+        val lines: List<OcrLine>,
+        val raw: Map<Source, List<Candidate>>,
+        val detSize: String?,
+    ) {
+        fun candidates(finalLines: List<OcrLine>, labelSuffix: String = ""): List<OcrCandidateTrace> =
+            raw.flatMap { (source, candidates) ->
+                candidates.map { candidate ->
+                    // 同じ座標・文字を別の認識器も返しうる。BlockMerger が引き継いだ Rect の参照で候補を照合する。
+                    val reason = when {
+                        candidate.text.isBlank() -> "認識が空"
+                        finalLines.any { it.bounds === candidate.bounds } -> null
+                        lines.any { it.bounds === candidate.bounds } -> "白縁の読み比べで除外"
+                        else -> ChoicePolicy.rejectionReason(source, candidate.text, candidate.confidence) ?: "行の選択で除外"
+                    }
+                    OcrCandidateTrace(
+                        sourceLabel = source.shortLabel() + labelSuffix,
+                        paddle = source == Source.PADDLE_ZH_JA || source == Source.PADDLE_KO,
+                        text = candidate.text,
+                        bounds = android.graphics.Rect(candidate.bounds),
+                        confidence = candidate.confidence,
+                        accepted = reason == null,
+                        dropReason = reason,
+                    )
+                }
+            }
     }
 
     override fun close() {

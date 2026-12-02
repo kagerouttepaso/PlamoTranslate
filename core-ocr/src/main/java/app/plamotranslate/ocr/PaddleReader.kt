@@ -19,19 +19,27 @@ internal class PaddleReader(
     override val sources: Set<Source> = recognizers.keys
     override val heavy = true
 
-    override suspend fun read(bitmap: Bitmap, wanted: Set<Source>): LineReading = withContext(Dispatchers.Default) {
+    override suspend fun read(bitmap: Bitmap, wanted: Set<Source>): LineReading = read(bitmap, wanted, trace = false)
+
+    override suspend fun readForTrace(bitmap: Bitmap, wanted: Set<Source>): LineReading = read(bitmap, wanted, trace = true)
+
+    private suspend fun read(bitmap: Bitmap, wanted: Set<Source>, trace: Boolean): LineReading = withContext(Dispatchers.Default) {
         val use = recognizers.filterKeys { it in wanted }
         if (use.isEmpty()) return@withContext LineReading(emptyMap())
-        val boxes = detector.detect(bitmap)
+        var detSize: String? = null
+        val onInputSize: ((Int, Int) -> Unit)? = if (trace) { w, h -> detSize = "${w}x${h}" } else null
+        val boxes = detector.detect(bitmap, onInputSize)
         val lines = use.keys.associateWith { mutableListOf<Candidate>() }
         for (box in boxes) {
             for ((source, recognizer) in use) {
                 coroutineContext.ensureActive()
-                val (text, confidence) = recognizer.recognize(bitmap, box) ?: continue
-                lines.getValue(source) += Candidate(text, box, source, confidence)
+                val recognized = recognizer.recognize(bitmap, box)
+                if (recognized == null && !trace) continue
+                val bounds = if (trace) android.graphics.Rect(box) else box
+                lines.getValue(source) += Candidate(recognized?.first.orEmpty(), bounds, source, recognized?.second)
             }
         }
-        LineReading(lines)
+        LineReading(lines, detSize = detSize)
     }
 
     override fun close() {

@@ -35,11 +35,20 @@ internal object ChoicePolicy {
     val fallback: List<Script> = listOf(Script.HAN, Script.KANA, Script.HANGUL)
 
     /** 認識器が読めない文字種の行（読み違い）や、確信度の低い行を落とす。採ってよい行なら true。 */
-    fun accepts(source: Source, text: String, confidence: Float?): Boolean = when (source) {
-        Source.PADDLE_ZH_JA -> ScriptDetector.hasHan(text) || ScriptDetector.hasKana(text)
-        Source.PADDLE_KO -> ScriptDetector.hasHangul(text) && (confidence ?: 0f) >= PADDLE_KO_MIN_CONFIDENCE
-        Source.MLKIT_LATIN -> ScriptDetector.detect(text) == Script.LATIN
-        Source.MLKIT_ZH, Source.MLKIT_JA, Source.MLKIT_KO -> true
+    fun accepts(source: Source, text: String, confidence: Float?): Boolean = rejectionReason(source, text, confidence) == null
+
+    /** [accepts] が落とした理由。採ってよい行なら null。 */
+    fun rejectionReason(source: Source, text: String, confidence: Float?): String? {
+        return when (source) {
+            Source.PADDLE_ZH_JA -> if (ScriptDetector.hasHan(text) || ScriptDetector.hasKana(text)) null else "漢字・仮名なし"
+            Source.PADDLE_KO -> when {
+                !ScriptDetector.hasHangul(text) -> "ハングルなし"
+                !((confidence ?: 0f) >= PADDLE_KO_MIN_CONFIDENCE) -> "確信度不足"
+                else -> null
+            }
+            Source.MLKIT_LATIN -> if (ScriptDetector.detect(text) == Script.LATIN) null else "ラテン文字外"
+            Source.MLKIT_ZH, Source.MLKIT_JA, Source.MLKIT_KO -> null
+        }
     }
 
     /** 縦書きの行を、重なる韓国語の行に譲るか。 */

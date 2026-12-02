@@ -54,6 +54,11 @@ class AdvancedPreferences(context: Context) {
     var computeMonitor: Boolean
         get() = prefs.getBoolean("computeMonitor", false)
         set(value) = prefs.edit().putBoolean("computeMonitor", value).apply()
+
+    /** 画面翻訳で、文字認識の候補・グルーピング・採否・描画エリアを画面上に重ねて出すか（メモリ上のみ、保存しない）。既定はオフ。 */
+    var screenDebugOverlay: Boolean
+        get() = prefs.getBoolean("screenDebugOverlay", false)
+        set(value) = prefs.edit().putBoolean("screenDebugOverlay", value).apply()
 }
 
 /** 設定のトップの「詳細設定」の行に添える一言。 */
@@ -69,7 +74,32 @@ fun advancedSummary(): String {
 fun AdvancedPage() {
     DetailedRecordsCard()
     ComputeMonitorCard()
+    ScreenDebugOverlayCard()
     RecognitionTuningCard()
+}
+
+/** 画面翻訳の途中経過（OCR・グルーピング・描画エリア）を画面上だけで重ねて出すかの選択。 */
+@Composable
+private fun ScreenDebugOverlayCard() {
+    val context = LocalContext.current
+    val preferences = remember { AdvancedPreferences(context) }
+    var shown by remember { mutableStateOf(preferences.screenDebugOverlay) }
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("画面翻訳の認識の様子を重ねて出す", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                Switch(checked = shown, onCheckedChange = {
+                    shown = it
+                    preferences.screenDebugOverlay = it
+                })
+            }
+            Text(
+                "画面翻訳で、文字認識の候補（採用・除外）・グルーピング・占めてよい範囲・訳の描画エリアを画面上に重ねて表示します。" +
+                    "画面上の表示のみで、画像や文字は端末に保存しません。",
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+    }
 }
 
 /** 翻訳中に計算資源の貸出の図を出すかの選択。 */

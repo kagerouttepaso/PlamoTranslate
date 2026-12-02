@@ -25,4 +25,15 @@ internal enum class Source(
 
     /** 英字専用。漢字・仮名・ハングルを読めない。 */
     MLKIT_LATIN(Script.LATIN),
+    ;
+
+    /** 画面上のデバッグ表示で枠のそばに出す短い名前。 */
+    fun shortLabel(): String = when (this) {
+        PADDLE_ZH_JA -> "PP漫"
+        PADDLE_KO -> "PP韓"
+        MLKIT_ZH -> "ML中"
+        MLKIT_JA -> "ML日"
+        MLKIT_KO -> "ML韓"
+        MLKIT_LATIN -> "ML英"
+    }
 }

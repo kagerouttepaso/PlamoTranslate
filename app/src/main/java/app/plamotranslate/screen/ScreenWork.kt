@@ -3,13 +3,17 @@ package app.plamotranslate.screen
 import app.plamotranslate.models.TranslationModel
 import app.plamotranslate.pipeline.screen.SceneProfile
 import android.graphics.Bitmap
+import android.graphics.Rect
 import app.plamotranslate.llm.Language
+import app.plamotranslate.ocr.OcrCandidateTrace
 import app.plamotranslate.ocr.OcrLanguage
 import app.plamotranslate.ocr.OcrLine
+import app.plamotranslate.overlay.TextBlock
 import app.plamotranslate.overlay.TranslationTarget
 import app.plamotranslate.overlay.groupLines
 import app.plamotranslate.overlay.recognizers
 import app.plamotranslate.overlay.selectTargets
+import app.plamotranslate.overlay.skipReason
 import app.plamotranslate.pipeline.layout.Grouping
 import app.plamotranslate.pipeline.screen.ScreenSettings
 import app.plamotranslate.pipeline.screen.Thumb
@@ -63,6 +67,24 @@ internal class ScreenFrame(
     val size: String get() = "${width}x$height"
 }
 
+/**
+ * 画面上のデバッグ表示（[ScreenDebugOverlay]）に渡す1回分の途中経過。
+ * メモリ上だけに保持し、表示を消すか次の撮影を始めると破棄する（ファイルやログには残さない）。
+ */
+internal data class ScreenDebugUnit(
+    val block: TextBlock,
+    val skipReason: String?,
+    val drawnRect: Rect?,
+    val expanded: Boolean,
+)
+
+internal data class ScreenDebugData(
+    val detSize: String?,
+    val candidates: List<OcrCandidateTrace>,
+    val lineCount: Int,
+    val units: List<ScreenDebugUnit>,
+)
+
 /** 読む・まとめる・選ぶ・枠を決める工程の結果。 */
 internal class PageLayout(
     val lines: Int,
@@ -71,17 +93,47 @@ internal class PageLayout(
     val ocrMillis: Long,
     val ocrWaitMillis: Long,
     val error: String?,
+    val debug: ScreenDebugData? = null,
 ) {
     companion object {
         /**
          * 読んだ行から、まとめる・選ぶ・枠を決める工程を続けて行う。前提 [frame] と撮影画像 [image] は読むだけ。
          * 判断は中核（まとめ方・占めてよい範囲）と overlay（選ぶ・枠を決める）にあり、ここは順番だけを持つ。
          */
-        fun of(frame: ScreenFrame, image: Bitmap, lines: List<OcrLine>, ocrMillis: Long, ocrWaitMillis: Long, error: String?): PageLayout {
+        fun of(
+            frame: ScreenFrame,
+            image: Bitmap,
+            lines: List<OcrLine>,
+            ocrMillis: Long,
+            ocrWaitMillis: Long,
+            error: String?,
+            candidates: List<OcrCandidateTrace>? = null,
+            detSize: String? = null,
+            drawnRects: ((TranslationTarget) -> Rect)? = null,
+        ): PageLayout {
             val choice = frame.choice
             val units = groupLines(lines, choice.grouping, frame.width, frame.height)
             val targets = selectTargets(units, image, frame.statusBar, SCREEN_TARGET, fitBubbles = choice.fitBubbles)
-            return PageLayout(lines.size, units.size, targets, ocrMillis, ocrWaitMillis, error)
+            val debug = candidates?.let { raw ->
+                val targetByBlock = targets.associateBy { it.block }
+                val debugUnits = units.map { block ->
+                    val hit = targetByBlock[block]
+                    val reason = if (hit != null) null else block.skipReason(frame.statusBar, SCREEN_TARGET)
+                    ScreenDebugUnit(
+                        block = block,
+                        skipReason = reason,
+                        drawnRect = hit?.let { t -> drawnRects?.invoke(t) ?: t.slot.rect },
+                        expanded = hit?.slot?.bubble == true,
+                    )
+                }
+                ScreenDebugData(
+                    detSize = detSize,
+                    candidates = raw,
+                    lineCount = lines.size,
+                    units = debugUnits,
+                )
+            }
+            return PageLayout(lines.size, units.size, targets, ocrMillis, ocrWaitMillis, error, debug)
         }
     }
 }

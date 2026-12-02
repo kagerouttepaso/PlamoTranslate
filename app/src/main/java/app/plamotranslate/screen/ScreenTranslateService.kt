@@ -31,6 +31,7 @@ import app.plamotranslate.models.TranslationModel
 import app.plamotranslate.pipeline.translation.ModelState
 import app.plamotranslate.AndroidCpuCompute
 import app.plamotranslate.ocr.MultiScriptOcr
+import app.plamotranslate.ocr.OcrCandidateTrace
 import app.plamotranslate.overlay.toBox
 import app.plamotranslate.pipeline.compute.ComputeWaitObserver
 import app.plamotranslate.pipeline.screen.SceneProfile
@@ -82,6 +83,7 @@ class ScreenTranslateService : Service() {
     private var capturer: ScreenCapturer? = null
     private var button: FloatingButton? = null
     private var overlay: TranslationOverlay? = null
+    private var debugOverlay: ScreenDebugOverlay? = null
     private var computeOverlay: ScreenComputeOverlay? = null
     private var menu: ScreenMenu? = null
     private var touchWatcher: TouchWatcher? = null
@@ -203,6 +205,11 @@ class ScreenTranslateService : Service() {
         computeOverlay?.place(overlay?.windowBounds().orEmpty() + listOfNotNull(button?.bounds), hiding || state.menuOpen)
     }
 
+    private fun ensureDebugOverlay(): ScreenDebugOverlay =
+        debugOverlay ?: ScreenDebugOverlay(this, getSystemService(WindowManager::class.java)).also {
+            debugOverlay = it
+        }
+
     private fun perform(effect: Effect) {
         when (effect) {
             is Effect.Capture -> capture(effect.session)
@@ -211,6 +218,7 @@ class ScreenTranslateService : Service() {
             is Effect.NothingToTranslate -> workOf(effect.session)?.let { w ->
                 w.page?.let { page ->
                     overlay?.showStatus(page.error ?: "訳す文字が見つかりませんでした（文字認識 ${page.ocrMillis}ms）")
+                    page.debug?.let { ensureDebugOverlay().show(it) }
                     val outcome = if (page.error == null) "、訳す文字なし" else "、文字認識に失敗"
                     logTiming(w, translateMillis = 0, outcome = outcome)
                 }
@@ -234,12 +242,18 @@ class ScreenTranslateService : Service() {
                 }
             }
             is Effect.Peek -> peek(effect.session)
-            is Effect.ShowBoxes -> overlay?.setBoxesVisible(true)
+            is Effect.ShowBoxes -> {
+                overlay?.setBoxesVisible(true)
+                debugOverlay?.setVisible(true)
+            }
             is Effect.Cancel -> {
                 Logs.i("画面翻訳: ${effect.reason}ので${if (effect.working) "取り消した" else "表示を消した"}")
                 cancel(effect.session)
             }
-            Effect.ClearOverlay -> overlay?.clear()
+            Effect.ClearOverlay -> {
+                overlay?.clear()
+                debugOverlay?.clear()
+            }
             Effect.EndValidity -> validity.end()
             Effect.ResetStart -> startJudge.reset(SystemClock.uptimeMillis())
             Effect.EndStart -> startJudge.end()
@@ -274,11 +288,13 @@ class ScreenTranslateService : Service() {
             val hiddenAt = SystemClock.uptimeMillis()
             hiding = true
             val captured = try {
+                val hadDebugOverlay = debugOverlay?.let { it.isDrawing || it.barBounds != null } == true
                 button?.setVisible(false)
                 overlay?.clear()
+                debugOverlay?.clear()
                 delay(HIDE_SETTLE_MS)
                 // 消した後に描かれた画面（1フレーム＝約16ms後以降に届いたもの）を使う
-                captureScreen(capturer, since = hiddenAt + 16, profile, requireFresh = computeOverlay != null)
+                captureScreen(capturer, since = hiddenAt + 16, profile, requireFresh = computeOverlay != null || hadDebugOverlay)
             } finally {
                 if (work === w) {
                     button?.setVisible(true)
@@ -334,10 +350,22 @@ class ScreenTranslateService : Service() {
             val t0 = SystemClock.uptimeMillis()
             var error: String? = null
             var waitMillis = 0L
+            val showDebug = AdvancedPreferences(this@ScreenTranslateService).screenDebugOverlay
+            var candidates: List<OcrCandidateTrace>? = null
+            var detSize: String? = null
             val lines = try {
                 // 白縁取り・白抜きの文字にも強い読み方（OutlinedText）は、場面の設定で選ぶ
                 withContext(ComputeWaitObserver { queuedAt, grantedAt -> waitMillis = (grantedAt - queuedAt) / 1_000_000 }) {
-                    if (choice.outlined) ocr.recognizeOutlined(image, choice.ocrLanguage) else ocr.recognize(image, choice.ocrLanguage)
+                    if (showDebug) {
+                        val trace = ocr.recognizeWithTrace(image, choice.ocrLanguage, outlined = choice.outlined)
+                        candidates = trace.candidates
+                        detSize = trace.detSize
+                        trace.lines
+                    } else if (choice.outlined) {
+                        ocr.recognizeOutlined(image, choice.ocrLanguage)
+                    } else {
+                        ocr.recognize(image, choice.ocrLanguage)
+                    }
                 }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
@@ -345,7 +373,17 @@ class ScreenTranslateService : Service() {
                 emptyList()
             }
             // 枠の色も撮影画像から読むので、解放はその後
-            val page = PageLayout.of(frame, image, lines, SystemClock.uptimeMillis() - t0, waitMillis, error)
+            val page = PageLayout.of(
+                frame,
+                image,
+                lines,
+                SystemClock.uptimeMillis() - t0,
+                waitMillis,
+                error,
+                candidates = candidates,
+                detSize = detSize,
+                drawnRects = if (showDebug) { t -> OverlayStyle.boxRect(this@ScreenTranslateService, t.slot) } else null,
+            )
             w.laidOut(page)
             dispatch(SessionEvent.Recognized(session, page.targets.size))
         }.invokeOnCompletion { image.recycle() }
@@ -362,6 +400,8 @@ class ScreenTranslateService : Service() {
             return
         }
         overlay?.show(targets.map { it.slot }, "${targets.size}件を翻訳中…")
+        if (work !== w) return
+        w.page?.debug?.let { ensureDebugOverlay().show(it) }
         val source = frame.choice.source
         scope.launch(w.job) {
             if (EngineHolder.awaitSettled(this@ScreenTranslateService) !is ModelState.Ready) {
@@ -458,6 +498,7 @@ class ScreenTranslateService : Service() {
         try {
             val hiddenAt = SystemClock.uptimeMillis()
             overlay.setBoxesVisible(false)
+            debugOverlay?.setVisible(false)
             delay(HIDE_SETTLE_MS)
             // 枠を隠した後の画面を撮る。枚数と間隔は場面の設定（動く画面は3枚の中央値で背景の動きを消す）
             var after = hiddenAt + 16
@@ -498,14 +539,16 @@ class ScreenTranslateService : Service() {
             if (sample != null) lastAt = sample.second
             if (hiding) continue
             val thumb = sample?.first
-            val ownControls = listOfNotNull(button?.bounds, monitorBeforeSample, computeOverlay?.bounds).distinct().map { it.toBox() }
+            val ownControls = listOfNotNull(button?.bounds, monitorBeforeSample, computeOverlay?.bounds, debugOverlay?.barBounds)
+                .distinct().map { it.toBox() }
             // 判定Aは状態遷移の作業（ResetStart・EndStart）の間だけ、判定Bは BeginValidity・EndValidity の間だけ動く。
             // どちらへ渡すかはそれぞれが動いているかで決め、互いに排他にしない（片方が残っても、もう片方を黙らせない）
             if (startJudge.active) {
                 val own = thumb?.let { t -> ScreenChange.mask(t, ownControls) }
                 if (startJudge.feed(thumb, now, own)) dispatch(SessionEvent.Settled)
             }
-            if (validity.active && thumb != null) {
+            // デバッグの枠が映り込んだフレームは、元の画面の変化の判定には使わない。
+            if (validity.active && thumb != null && debugOverlay?.isDrawing != true) {
                 val own = overlay?.occupiedRects().orEmpty().map { it.toBox() } + ownControls
                 val boxes = overlay?.boxBounds.orEmpty().map { it.toBox() }
                 val verdict = validity.feed(thumb, boxes, own, watchOutside = state.watchOutside)
@@ -655,6 +698,8 @@ class ScreenTranslateService : Service() {
         button?.remove()
         touchWatcher?.remove()
         overlay?.clear()
+        debugOverlay?.clear()
+        debugOverlay = null
         menu?.onDismiss = null
         menu?.dismiss()
         capturer?.release()

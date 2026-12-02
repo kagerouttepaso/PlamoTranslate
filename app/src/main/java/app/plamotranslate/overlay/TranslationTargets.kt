@@ -53,16 +53,20 @@ internal fun chooseTargets(blocks: List<TextBlock>, statusBarHeight: Int, target
  * 漢字・ハングルは1文字でも意味を持つので訳す（漫画の「咦」「嘟」、2026-11-05評価）。
  * 崩れた認識結果（[TextQuality]）も訳さない。訳しても意味がなく、生成の時間だけを使う。
  */
-internal fun TextBlock.needsTranslation(target: Language): Boolean {
+internal fun TextBlock.needsTranslation(target: Language): Boolean = skipReason(statusBarHeight = Int.MIN_VALUE, target = target) == null
+
+/** 選ぶ工程でこの単位を訳さない理由。訳す対象なら null（画面上のデバッグ表示にも使う）。 */
+internal fun TextBlock.skipReason(statusBarHeight: Int, target: Language): String? {
+    if (bounds.top < statusBarHeight) return "ステータスバー上"
     val letters = text.count { it.isLetter() }
     val minLetters = if (script == Script.HAN || script == Script.HANGUL) 1 else 2
-    if (letters < minLetters) return false
-    if (TextQuality.looksGarbled(text)) return false
+    if (letters < minLetters) return "文字数不足"
+    if (TextQuality.looksGarbled(text)) return "崩れ判定"
     return when (script) {
-        Script.OTHER -> false
-        Script.KANA -> target != Language.JA
-        Script.HANGUL -> target != Language.KO
-        else -> true
+        Script.OTHER -> "記号・数字"
+        Script.KANA -> if (target == Language.JA) "日本語" else null
+        Script.HANGUL -> if (target == Language.KO) "韓国語" else null
+        else -> null
     }
 }
 

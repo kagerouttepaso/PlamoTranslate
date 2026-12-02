@@ -22,10 +22,12 @@ internal class PaddleDetector private constructor(
     private val session: OrtSession,
 ) : AutoCloseable {
 
-    fun detect(bitmap: Bitmap): List<Rect> {
+    /** 検出した行の範囲を返す。デバッグ表示では検出器に入れた画像のサイズも知らせる。 */
+    fun detect(bitmap: Bitmap, onInputSize: ((Int, Int) -> Unit)? = null): List<Rect> {
         val scale = LIMIT.toFloat() / max(bitmap.width, bitmap.height)
         val nw = max(32, (bitmap.width * scale / 32).roundToInt() * 32)
         val nh = max(32, (bitmap.height * scale / 32).roundToInt() * 32)
+        onInputSize?.invoke(nw, nh)
         val resized = Bitmap.createScaledBitmap(bitmap, nw, nh, true)
         val input = PaddleTensors.of(env, resized, MEAN, STD)
         if (resized !== bitmap) resized.recycle()
