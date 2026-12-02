@@ -11,6 +11,23 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import app.plamotranslate.ocr.OcrCandidateOutcome
+import app.plamotranslate.ocr.OcrCandidateTrace
+
+internal object ScreenDebugColors {
+    val RED = Color.rgb(255, 100, 100)
+    val GREEN = Color.rgb(70, 230, 120)
+    val BLUE = Color.rgb(100, 185, 255)
+    val YELLOW = Color.rgb(255, 218, 65)
+    val ROOM = Color.rgb(202, 164, 255)
+    val CYAN = Color.rgb(65, 220, 255)
+    val GRAY = Color.LTGRAY
+
+    fun candidate(candidate: OcrCandidateTrace): Int = when (candidate.outcome) {
+        OcrCandidateOutcome.Accepted -> if (candidate.paddle) GREEN else BLUE
+        is OcrCandidateOutcome.Filtered -> RED
+        OcrCandidateOutcome.NotSelected -> GRAY
+    }
+}
 
 internal enum class DebugLayer(val label: String, val inspects: Boolean = false) {
     ALL("全体"),
@@ -39,28 +56,23 @@ internal class ScreenDebugCanvas(
 
     private val ocr by lazy {
         data.visibleCandidates().map { (i, candidate) ->
-            val color = when {
-                candidate.outcome is OcrCandidateOutcome.Filtered -> RED
-                candidate.paddle -> GREEN
-                else -> BLUE
-            }
-            Frame(DebugHit(candidate.bounds, data.selectionForCandidate(i)), color)
+            Frame(DebugHit(candidate.bounds, data.selectionForCandidate(i)), ScreenDebugColors.candidate(candidate))
         }
     }
 
     private val all = buildList {
         for ((i, unit) in data.units.withIndex()) {
-            unit.drawnRect?.let { add(Frame(DebugHit(it, DebugSelection.UnitAt(i)), CYAN)) }
-            if (unit.skipReason != null) add(Frame(DebugHit(unit.block.bounds, DebugSelection.UnitAt(i)), RED, dashed = true))
+            unit.drawnRect?.let { add(Frame(DebugHit(it, DebugSelection.UnitAt(i)), ScreenDebugColors.CYAN)) }
+            if (unit.skipReason != null) add(Frame(DebugHit(unit.block.bounds, DebugSelection.UnitAt(i)), ScreenDebugColors.RED, dashed = true))
         }
     }
 
     private val groups = buildList {
         for ((i, unit) in data.units.withIndex()) {
             val selection = DebugSelection.UnitAt(i)
-            unit.block.room?.let { add(Frame(DebugHit(it, selection, outlineOnly = true), ROOM, dashed = true)) }
+            unit.block.room?.let { add(Frame(DebugHit(it, selection, outlineOnly = true), ScreenDebugColors.ROOM, dashed = true)) }
             val bounds = DebugHit(unit.block.bounds, selection)
-            add(if (unit.skipReason == null) Frame(bounds, YELLOW) else Frame(bounds, RED, dashed = true))
+            add(if (unit.skipReason == null) Frame(bounds, ScreenDebugColors.YELLOW) else Frame(bounds, ScreenDebugColors.RED, dashed = true))
         }
     }
 
@@ -68,7 +80,7 @@ internal class ScreenDebugCanvas(
         for ((i, unit) in data.units.withIndex()) {
             val drawn = unit.drawnRect ?: continue
             val selection = DebugSelection.UnitAt(i)
-            add(Frame(DebugHit(drawn, selection), CYAN, fill = true))
+            add(Frame(DebugHit(drawn, selection), ScreenDebugColors.CYAN, fill = true))
             add(Frame(DebugHit(unit.block.bounds, selection), Color.WHITE, dashed = true))
         }
     }
@@ -149,13 +161,4 @@ internal class ScreenDebugCanvas(
 
     private fun distanceExceeded(event: MotionEvent): Boolean =
         kotlin.math.abs(event.rawX - downX) > tapSlop || kotlin.math.abs(event.rawY - downY) > tapSlop
-
-    private companion object {
-        val RED = Color.rgb(255, 100, 100)
-        val GREEN = Color.rgb(70, 230, 120)
-        val BLUE = Color.rgb(100, 185, 255)
-        val YELLOW = Color.rgb(255, 218, 65)
-        val ROOM = Color.rgb(202, 164, 255)
-        val CYAN = Color.rgb(65, 220, 255)
-    }
 }

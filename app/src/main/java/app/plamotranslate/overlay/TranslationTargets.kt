@@ -5,7 +5,6 @@ import android.graphics.Rect
 import app.plamotranslate.llm.Language
 import app.plamotranslate.ocr.EnglishText
 import app.plamotranslate.ocr.Script
-import app.plamotranslate.ocr.TextQuality
 
 /**
  * 訳の枠1つ：撮影画像の座標での位置、縦書きか、元の画面から読み取った背景色と文字色。
@@ -51,7 +50,7 @@ internal fun chooseTargets(blocks: List<TextBlock>, statusBarHeight: Int, target
  * 訳す必要がある文字か。訳先が日本語なら、仮名を含む（日本語の）ブロックと、
  * 文字を含まないブロック（数字・記号だけ）は飛ばす。欧文は1文字だけのブロックも飛ばすが、
  * 漢字・ハングルは1文字でも意味を持つので訳す（漫画の「咦」「嘟」、2026-11-05評価）。
- * 崩れた認識結果（[TextQuality]）も訳さない。訳しても意味がなく、生成の時間だけを使う。
+ * 誤読が混ざっていても、せりふの訳が丸ごと抜けないよう翻訳に渡す。
  */
 internal fun TextBlock.needsTranslation(target: Language): Boolean = skipReason(statusBarHeight = Int.MIN_VALUE, target = target) == null
 
@@ -61,7 +60,6 @@ internal fun TextBlock.skipReason(statusBarHeight: Int, target: Language): Strin
     val letters = text.count { it.isLetter() }
     val minLetters = if (script == Script.HAN || script == Script.HANGUL) 1 else 2
     if (letters < minLetters) return "文字数不足"
-    if (TextQuality.looksGarbled(text)) return "崩れ判定"
     return when (script) {
         Script.OTHER -> "記号・数字"
         Script.KANA -> if (target == Language.JA) "日本語" else null

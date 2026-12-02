@@ -27,6 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import app.plamotranslate.log.Logs
+import app.plamotranslate.ocr.MultiScriptOcr
 
 /**
  * 詳細設定の保存先（SharedPreferences の `advanced`）。ふつうは触らない調整と、不具合や遅さを調べるための記録の選択。
@@ -59,6 +60,11 @@ class AdvancedPreferences(context: Context) {
     var screenDebugOverlay: Boolean
         get() = prefs.getBoolean("screenDebugOverlay", false)
         set(value) = prefs.edit().putBoolean("screenDebugOverlay", value).apply()
+
+    /** 画面翻訳で PP-OCR 韓国語の行を候補に残す確信度の下限。 */
+    var paddleKoMinConfidence: Float
+        get() = prefs.getFloat("paddleKoMinConfidence", MultiScriptOcr.DEFAULT_PADDLE_KO_MIN_CONFIDENCE)
+        set(value) = prefs.edit().putFloat("paddleKoMinConfidence", value).apply()
 }
 
 /** 設定のトップの「詳細設定」の行に添える一言。 */
@@ -66,7 +72,7 @@ class AdvancedPreferences(context: Context) {
 fun advancedSummary(): String {
     val context = LocalContext.current
     val detailed = remember { AdvancedPreferences(context).detailedRecords }
-    return if (detailed) "音声認識の調整、詳しい記録を残している" else "音声認識の調整、詳しい記録"
+    return if (detailed) "画面翻訳・音声認識の調整、詳しい記録を残している" else "画面翻訳・音声認識の調整、詳しい記録"
 }
 
 /** 「詳細設定」のページ。 */
@@ -75,7 +81,30 @@ fun AdvancedPage() {
     DetailedRecordsCard()
     ComputeMonitorCard()
     ScreenDebugOverlayCard()
+    ScreenOcrTuningCard()
     RecognitionTuningCard()
+}
+
+@Composable
+private fun ScreenOcrTuningCard() {
+    val context = LocalContext.current
+    val preferences = remember { AdvancedPreferences(context) }
+    val default = MultiScriptOcr.DEFAULT_PADDLE_KO_MIN_CONFIDENCE
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("画面翻訳の文字認識", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "下限を下げると、読み取りの確信度が低い行も翻訳候補に入ります。次の画面翻訳から反映されます。",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            TuningChips(
+                "PP-OCR（韓国語）の確信度下限",
+                listOf(0.5f, default, 0.7f, 0.8f),
+                preferences.paddleKoMinConfidence,
+                { if (it == default) "$it（既定）" else "$it" },
+            ) { preferences.paddleKoMinConfidence = it }
+        }
+    }
 }
 
 /** 画面翻訳の途中経過（OCR・グルーピング・描画エリア）を画面上だけで重ねて出すかの選択。 */

@@ -47,8 +47,11 @@ internal object BlockMerger {
     fun merge(
         read: Map<Source, List<Candidate>>,
         glyphs: List<Glyph> = emptyList(),
+        paddleKoMinConfidence: Float = ChoicePolicy.PADDLE_KO_MIN_CONFIDENCE,
     ): List<OcrLine> {
-        val lines = read.mapValues { (source, list) -> list.filter { ChoicePolicy.accepts(source, it.text, it.confidence) } }
+        val lines = read.mapValues { (source, list) ->
+            list.filter { ChoicePolicy.accepts(source, it.text, it.confidence, paddleKoMinConfidence) }
+        }
         // 縦書きを読める認識器の行を先に採る。確信度が低く、韓国語の行と重なる範囲は韓国語の行に譲る
         val koreanLines = lines.flatMap { (source, list) -> list.filter { ChoicePolicy.isKoreanLine(it.reading(source)) } }
         val verticalSources = lines.keys.filter { it.readsVertical }

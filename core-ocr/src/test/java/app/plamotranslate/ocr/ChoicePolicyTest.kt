@@ -12,7 +12,7 @@ class ChoicePolicyTest {
         val source = Source.PADDLE_KO
         assertEquals(OcrCandidateOutcome.Accepted, candidateOutcome(source, "상점", 0.95f, selected = true))
         assertEquals(OcrCandidateOutcome.NotSelected, candidateOutcome(source, "상점", 0.95f, selected = false))
-        assertEquals(OcrCandidateOutcome.Filtered("確信度不足"), candidateOutcome(source, "상점", 0.79f, selected = false))
+        assertEquals(OcrCandidateOutcome.Filtered("確信度不足"), candidateOutcome(source, "상점", 0.59f, selected = false))
         assertEquals(OcrCandidateOutcome.Filtered("ハングルなし"), candidateOutcome(source, "13/224", 0.95f, selected = false))
         assertEquals(OcrCandidateOutcome.Filtered("認識が空"), candidateOutcome(source, "", 0f, selected = false))
     }
@@ -20,9 +20,25 @@ class ChoicePolicyTest {
     @Test
     fun PP_OCR韓国語は確信度の下限未満の行を採らない() {
         assertTrue(ChoicePolicy.accepts(Source.PADDLE_KO, "업적", 0.99f))
-        assertTrue(ChoicePolicy.accepts(Source.PADDLE_KO, "거두!", ChoicePolicy.PADDLE_KO_MIN_CONFIDENCE))
+        assertTrue(ChoicePolicy.accepts(Source.PADDLE_KO, "거두!", 0.6f))
+        assertFalse(ChoicePolicy.accepts(Source.PADDLE_KO, "거두!", 0.59f))
         // 画素画の飾りを読み違えた行（2026-11-13、確信度0.16）
         assertFalse(ChoicePolicy.accepts(Source.PADDLE_KO, "이표원", 0.16f))
+    }
+
+    @Test
+    fun 変更した下限を行の採否と診断の除外理由に使う() {
+        val source = Source.PADDLE_KO
+        assertTrue(ChoicePolicy.accepts(source, "상점", 0.55f, paddleKoMinConfidence = 0.5f))
+        assertFalse(ChoicePolicy.accepts(source, "상점", 0.65f, paddleKoMinConfidence = 0.7f))
+        assertEquals(
+            OcrCandidateOutcome.Filtered("確信度不足"),
+            candidateOutcome(source, "상점", 0.65f, selected = false, paddleKoMinConfidence = 0.7f),
+        )
+        assertEquals(
+            OcrCandidateOutcome.NotSelected,
+            candidateOutcome(source, "상점", 0.55f, selected = false, paddleKoMinConfidence = 0.5f),
+        )
     }
 
     @Test

@@ -9,7 +9,7 @@ internal object ChoicePolicy {
      * PP-OCR 韓国語の行を採る確信度の下限。画素画の飾りなどを読み違えた行は確信度が低い
      * （2026-11-13、トリッカルの画面1枚で、外れが0.16、読めた行が0.89〜1.00）。
      */
-    const val PADDLE_KO_MIN_CONFIDENCE = 0.8f
+    const val PADDLE_KO_MIN_CONFIDENCE = 0.6f
 
     /**
      * 縦書きの行を先に採るとき、PP-OCR 漫画用の確信度がこれ未満なら、韓国語の認識器が読めた範囲を韓国語の行に譲る
@@ -35,15 +35,25 @@ internal object ChoicePolicy {
     val fallback: List<Script> = listOf(Script.HAN, Script.KANA, Script.HANGUL)
 
     /** 認識器が読めない文字種の行（読み違い）や、確信度の低い行を落とす。採ってよい行なら true。 */
-    fun accepts(source: Source, text: String, confidence: Float?): Boolean = rejectionReason(source, text, confidence) == null
+    fun accepts(
+        source: Source,
+        text: String,
+        confidence: Float?,
+        paddleKoMinConfidence: Float = PADDLE_KO_MIN_CONFIDENCE,
+    ): Boolean = rejectionReason(source, text, confidence, paddleKoMinConfidence) == null
 
     /** [accepts] が落とした理由。採ってよい行なら null。 */
-    fun rejectionReason(source: Source, text: String, confidence: Float?): String? {
+    fun rejectionReason(
+        source: Source,
+        text: String,
+        confidence: Float?,
+        paddleKoMinConfidence: Float = PADDLE_KO_MIN_CONFIDENCE,
+    ): String? {
         return when (source) {
             Source.PADDLE_ZH_JA -> if (ScriptDetector.hasHan(text) || ScriptDetector.hasKana(text)) null else "漢字・仮名なし"
             Source.PADDLE_KO -> when {
                 !ScriptDetector.hasHangul(text) -> "ハングルなし"
-                !((confidence ?: 0f) >= PADDLE_KO_MIN_CONFIDENCE) -> "確信度不足"
+                !((confidence ?: 0f) >= paddleKoMinConfidence) -> "確信度不足"
                 else -> null
             }
             Source.MLKIT_LATIN -> if (ScriptDetector.detect(text) == Script.LATIN) null else "ラテン文字外"

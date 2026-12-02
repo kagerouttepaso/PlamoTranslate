@@ -21,13 +21,14 @@ internal fun screenDebugPanel(context: Context, windowManager: WindowManager, de
     val rows = DebugRows(context).apply {
         heading("翻訳単位（${debug.units.size}件）")
         for ((index, unit) in debug.units.withIndex()) {
-            heading(unit.title(index))
-            detail("${unit.drawnSize()}\n${unit.block.text}")
+            unitHeading(unit, index)
+            detail(unit.block.text, ScreenDebugColors.YELLOW)
+            detail(unit.drawnSize(), ScreenDebugColors.CYAN)
         }
         val filtered = debug.candidates.filter { it.outcome is OcrCandidateOutcome.Filtered }
         heading("OCRで除外した候補（${filtered.size}件）")
         debug.detSize?.let { detail("検出器の入力 $it px") }
-        filtered.forEach { detail(it.description()) }
+        filtered.forEach { candidate(it) }
     }
     return debugScroll(context, windowManager, rows, heightDivisor = 2)
 }
@@ -49,28 +50,29 @@ internal class ScreenDebugCard(
                 val unit = debug.units[selection.index]
                 rows.heading("OCR候補")
                 for ((number, lineIndex) in unit.lineIndices.withIndex()) {
-                    rows.heading("${number + 1}行目  ${debug.lines[lineIndex].text}")
+                    rows.heading("${number + 1}行目")
                     debug.candidates.forEachIndexed { index, candidate ->
-                        if (debug.candidateLines[index] == lineIndex) rows.detail(candidate.description())
+                        if (debug.candidateLines[index] == lineIndex) rows.candidate(candidate)
                     }
                 }
-                rows.heading(unit.title(selection.index))
-                rows.detail("結合原文  ${unit.block.joinedText()}")
-                if (unit.segmentIndex != null) translationView = rows.detail("")
-                rows.heading("描画枠")
-                rows.detail("${unit.drawnSize()}\n占めてよい範囲  ${unit.block.room?.let { "${it.sizeText()} px" } ?: "—"}")
+                rows.unitHeading(unit, selection.index)
+                rows.detail("結合原文  ${unit.block.joinedText()}", ScreenDebugColors.YELLOW)
+                if (unit.segmentIndex != null) translationView = rows.detail("", Color.WHITE)
+                rows.heading("描画枠", ScreenDebugColors.CYAN)
+                rows.detail(unit.drawnSize(), ScreenDebugColors.CYAN)
+                rows.detail("占めてよい範囲  ${unit.block.room?.let { "${it.sizeText()} px" } ?: "—"}", ScreenDebugColors.ROOM)
             }
             is DebugSelection.CandidateAt -> {
                 val selected = debug.candidates[selection.index]
                 rows.heading("OCR候補")
-                rows.detail(selected.description())
+                rows.candidate(selected)
                 debug.candidates.forEachIndexed { index, candidate ->
                     if (index != selection.index && debug.candidateLines[index] == null &&
                         bestDebugMatch(selected.bounds, listOf(candidate.bounds)) != null
-                    ) rows.detail(candidate.description())
+                    ) rows.candidate(candidate)
                 }
                 rows.heading("翻訳単位・描画枠なし")
-                rows.detail("候補の範囲  ${selected.bounds.sizeText()} px")
+                rows.detail("候補の範囲  ${selected.bounds.sizeText()} px", ScreenDebugColors.candidate(selected))
             }
         }
     }
@@ -88,18 +90,24 @@ private class DebugRows(context: Context) : LinearLayout(context) {
         setPadding(context.dp(4), context.dp(4), context.dp(8), 0)
     }
 
-    fun heading(text: String) = addView(TextView(context).apply {
+    fun unitHeading(unit: ScreenDebugUnit, index: Int) =
+        heading(unit.title(index), if (unit.skipReason == null) ScreenDebugColors.YELLOW else ScreenDebugColors.RED)
+
+    fun candidate(candidate: OcrCandidateTrace) =
+        detail(candidate.description(), ScreenDebugColors.candidate(candidate))
+
+    fun heading(text: String, color: Int = Color.WHITE) = addView(TextView(context).apply {
         this.text = text
         textSize = 13f
         setTypeface(typeface, Typeface.BOLD)
-        setTextColor(Color.WHITE)
+        setTextColor(color)
         setPadding(0, context.dp(6), 0, context.dp(2))
     })
 
-    fun detail(text: String): TextView = TextView(context).apply {
+    fun detail(text: String, color: Int = Color.rgb(225, 232, 242)): TextView = TextView(context).apply {
         this.text = text
         textSize = 13f
-        setTextColor(Color.rgb(225, 232, 242))
+        setTextColor(color)
         setPadding(0, 0, 0, context.dp(5))
         this@DebugRows.addView(this)
     }

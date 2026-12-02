@@ -354,21 +354,26 @@ class ScreenTranslateService : Service() {
             val t0 = SystemClock.uptimeMillis()
             var error: String? = null
             var waitMillis = 0L
-            val showDebug = AdvancedPreferences(this@ScreenTranslateService).screenDebugOverlay
+            val preferences = AdvancedPreferences(this@ScreenTranslateService)
+            val showDebug = preferences.screenDebugOverlay
+            val paddleKoMinConfidence = preferences.paddleKoMinConfidence
             var candidates: List<OcrCandidateTrace>? = null
             var detSize: String? = null
             val lines = try {
                 // 白縁取り・白抜きの文字にも強い読み方（OutlinedText）は、場面の設定で選ぶ
                 withContext(ComputeWaitObserver { queuedAt, grantedAt -> waitMillis = (grantedAt - queuedAt) / 1_000_000 }) {
                     if (showDebug) {
-                        val trace = ocr.recognizeWithTrace(image, choice.ocrLanguage, outlined = choice.outlined)
+                        val trace = ocr.recognizeWithTrace(
+                            image, choice.ocrLanguage, outlined = choice.outlined,
+                            paddleKoMinConfidence = paddleKoMinConfidence,
+                        )
                         candidates = trace.candidates
                         detSize = trace.detSize
                         trace.lines
                     } else if (choice.outlined) {
-                        ocr.recognizeOutlined(image, choice.ocrLanguage)
+                        ocr.recognizeOutlined(image, choice.ocrLanguage, paddleKoMinConfidence)
                     } else {
-                        ocr.recognize(image, choice.ocrLanguage)
+                        ocr.recognize(image, choice.ocrLanguage, paddleKoMinConfidence)
                     }
                 }
             } catch (e: Exception) {

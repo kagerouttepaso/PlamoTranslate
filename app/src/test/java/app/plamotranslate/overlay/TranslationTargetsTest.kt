@@ -29,4 +29,11 @@ class TranslationTargetsTest {
         assertTrue(label.needsTranslation(Language.JA))
         assertFalse(label.needsTranslation(Language.KO))
     }
+
+    @Test
+    fun koreanBubbleWithMisreadSymbolsAndMixedLettersIsTranslated() {
+        assertTrue(block("안녕… 좋아해♡||", Script.HANGUL).needsTranslation(Language.JA))
+        assertTrue(block("SNS에서 봤어", Script.HANGUL).needsTranslation(Language.JA))
+        assertFalse(block("…♡||", Script.OTHER).needsTranslation(Language.JA))
+    }
 }

@@ -19,9 +19,16 @@ sealed interface OcrCandidateOutcome {
     data object NotSelected : OcrCandidateOutcome
 }
 
-internal fun candidateOutcome(source: Source, text: String, confidence: Float?, selected: Boolean): OcrCandidateOutcome {
+internal fun candidateOutcome(
+    source: Source,
+    text: String,
+    confidence: Float?,
+    selected: Boolean,
+    paddleKoMinConfidence: Float = ChoicePolicy.PADDLE_KO_MIN_CONFIDENCE,
+): OcrCandidateOutcome {
     if (selected) return OcrCandidateOutcome.Accepted
-    val reason = if (text.isBlank()) "認識が空" else ChoicePolicy.rejectionReason(source, text, confidence)
+    val reason = if (text.isBlank()) "認識が空"
+        else ChoicePolicy.rejectionReason(source, text, confidence, paddleKoMinConfidence)
     return reason?.let { OcrCandidateOutcome.Filtered(it) } ?: OcrCandidateOutcome.NotSelected
 }
 

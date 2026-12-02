@@ -36,8 +36,7 @@ internal object LineChoice {
             addAll(ChoicePolicy.fallback)
         }
         for (script in order) pick(ordered, script)?.let { return it }
-        // どれも崩れている場合は、後段（訳す対象の判定）で落とす
-        // 英字専用の認識器だけが読んだ行（崩れた英字など）もここに来る（2026-11-06、カメラで落ちた）
+        // 崩れていない読みがなければ、予備の優先順で最初に見つかった読みを返す
         return ChoicePolicy.fallback.firstNotNullOfOrNull { script -> inOrder(ordered, script).firstOrNull() } ?: ordered.first()
     }
 
