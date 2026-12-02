@@ -9,9 +9,21 @@ data class OcrCandidateTrace(
     val text: String,
     val bounds: Rect,
     val confidence: Float?,
-    val accepted: Boolean,
-    val dropReason: String?,
+    val outcome: OcrCandidateOutcome,
 )
+
+sealed interface OcrCandidateOutcome {
+    data object Accepted : OcrCandidateOutcome
+    data class Filtered(val reason: String) : OcrCandidateOutcome
+    /** 認識結果は選択の条件を満たしたが、行の突き合わせや白縁の読み比べで他の候補を採った。 */
+    data object NotSelected : OcrCandidateOutcome
+}
+
+internal fun candidateOutcome(source: Source, text: String, confidence: Float?, selected: Boolean): OcrCandidateOutcome {
+    if (selected) return OcrCandidateOutcome.Accepted
+    val reason = if (text.isBlank()) "認識が空" else ChoicePolicy.rejectionReason(source, text, confidence)
+    return reason?.let { OcrCandidateOutcome.Filtered(it) } ?: OcrCandidateOutcome.NotSelected
+}
 
 /** 1回の文字認識の結果と、画面上のデバッグ表示で使う途中経過。 */
 data class OcrTraceResult(

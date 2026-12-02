@@ -8,14 +8,19 @@ import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.Rect
+import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.hardware.input.InputManager
+import android.os.SystemClock
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
+import app.plamotranslate.ocr.OcrCandidateOutcome
 import app.plamotranslate.overlay.dp
 import kotlin.math.max
 
@@ -23,14 +28,15 @@ import kotlin.math.max
  * 画面翻訳のデータフロー全体（OCR候補 → グルーピング・占めてよい範囲 → 採否 → 描画エリア）を
  * 画面上だけで可視化するデバッグ用オーバーレイ（メモリ上のみ、ファイルやログには保存しない）。
  *
- * ウィンドウ数はキャンバス1つ＋切替バー1つの最大2つにとどめる。
+ * キャンバスと、一覧を開ける切替バーの2ウィンドウで表示する。
  */
 internal class ScreenDebugOverlay(private val context: Context, private val windowManager: WindowManager) {
-    enum class Layer(val label: String) {
-        ALL("全体"),
-        OCR("OCR"),
-        GROUP("グループ"),
-        SLOT("描画枠"),
+    private enum class Layer(val label: String, val drawsOnCanvas: Boolean = false) {
+        ALL("全体", true),
+        OCR("OCR", true),
+        GROUP("グループ", true),
+        SLOT("描画枠", true),
+        LIST("一覧"),
         HIDE("隠す"),
     }
 
@@ -39,10 +45,16 @@ internal class ScreenDebugOverlay(private val context: Context, private val wind
     private var canvasView: DebugCanvasView? = null
     private var canvasHost: WindowManager? = null
     private var barView: LinearLayout? = null
+    private var detailsView: ScrollView? = null
     private val chips = mutableMapOf<Layer, TextView>()
 
-    /** デバッグの枠を画面に出しているか（[Layer.HIDE] のときは枠を描いていない）。 */
-    val isDrawing: Boolean get() = canvasView != null && canvasView?.visibility == View.VISIBLE && layer != Layer.HIDE
+    /** 切替直前の枠や一覧が写った画像を、画面変化の判定に使わないための時刻。 */
+    var layerChangedAt = 0L
+        private set
+
+    val isDrawing: Boolean
+        get() = canvasView?.visibility == View.VISIBLE ||
+            (barView?.visibility == View.VISIBLE && detailsView?.visibility == View.VISIBLE)
 
     val barBounds: Rect?
         get() = barView?.takeIf { it.isLaidOut && it.visibility == View.VISIBLE }?.let { view ->
@@ -62,7 +74,7 @@ internal class ScreenDebugOverlay(private val context: Context, private val wind
     /** 撮影やのぞきの間だけ一時的に隠す・戻す。 */
     fun setVisible(visible: Boolean) {
         val v = if (visible) View.VISIBLE else View.INVISIBLE
-        canvasView?.visibility = if (visible && layer != Layer.HIDE) View.VISIBLE else View.INVISIBLE
+        canvasView?.visibility = if (visible && layer.drawsOnCanvas) View.VISIBLE else View.INVISIBLE
         barView?.visibility = v
     }
 
@@ -73,6 +85,7 @@ internal class ScreenDebugOverlay(private val context: Context, private val wind
         canvasHost = null
         barView?.let { v -> runCatching { windowManager.removeView(v) } }
         barView = null
+        detailsView = null
         chips.clear()
         data = null
     }
@@ -106,7 +119,7 @@ internal class ScreenDebugOverlay(private val context: Context, private val wind
         }
         val view = DebugCanvasView(viewContext).apply {
             update(debug, layer)
-            visibility = if (layer == Layer.HIDE) View.INVISIBLE else View.VISIBLE
+            visibility = if (layer.drawsOnCanvas) View.VISIBLE else View.INVISIBLE
         }
         runCatching { host.addView(view, params) }.onSuccess {
             canvasView = view
@@ -114,11 +127,21 @@ internal class ScreenDebugOverlay(private val context: Context, private val wind
         }
     }
 
-    @SuppressLint("SetTextI18n", "ClickableViewAccessibility")
+    @SuppressLint("SetTextI18n")
     private fun placeBar(debug: ScreenDebugData) {
         val padH = context.dp(8)
         val padV = context.dp(5)
-        val root = LinearLayout(context).apply {
+        val root = object : LinearLayout(context) {
+            override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+                OwnTouch.mark()
+                return super.dispatchTouchEvent(ev)
+            }
+
+            override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+                if (event.actionMasked == MotionEvent.ACTION_SCROLL) OwnTouch.mark()
+                return super.dispatchGenericMotionEvent(event)
+            }
+        }.apply {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply {
                 setColor(Color.argb(225, 22, 24, 30))
@@ -128,17 +151,14 @@ internal class ScreenDebugOverlay(private val context: Context, private val wind
             setPadding(padH, padV, padH, padV)
         }
 
-        val accepted = debug.candidates.count { it.accepted }
-        val dropped = debug.candidates.size - accepted
+        val filtered = debug.candidates.count { it.outcome is OcrCandidateOutcome.Filtered }
         val targets = debug.units.count { it.skipReason == null }
-        val det = debug.detSize?.let { "det $it | " }.orEmpty()
-        val summary = TextView(context).apply {
-            text = "${det}候補${debug.candidates.size}(採$accepted/除$dropped)→行${debug.lineCount}→単位${debug.units.size}→訳$targets"
+        root.addView(TextView(context).apply {
+            text = "OCR ${debug.lineCount}行・除外${filtered}件  /  訳す $targets/${debug.units.size}単位"
             setTextColor(Color.rgb(225, 232, 242))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
             setPadding(context.dp(2), 0, context.dp(2), context.dp(4))
-        }
-        root.addView(summary)
+        })
 
         val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
         chips.clear()
@@ -146,49 +166,65 @@ internal class ScreenDebugOverlay(private val context: Context, private val wind
             val chip = TextView(context).apply {
                 text = l.label
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-                setPadding(context.dp(8), context.dp(4), context.dp(8), context.dp(4))
-                setOnTouchListener { _, _ ->
-                    OwnTouch.mark()
-                    false
-                }
-                setOnClickListener {
-                    OwnTouch.mark()
-                    selectLayer(l)
-                }
+                gravity = Gravity.CENTER
+                minHeight = context.dp(32)
+                setOnClickListener { selectLayer(l) }
             }
             val lp = LinearLayout.LayoutParams(
+                0,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply { marginEnd = context.dp(4) }
+                1f,
+            ).apply { if (l != Layer.HIDE) marginEnd = context.dp(3) }
             row.addView(chip, lp)
             chips[l] = chip
         }
         root.addView(row)
         styleChips()
 
+        val availableWidth = windowManager.currentWindowMetrics.bounds.width() - context.dp(16)
         val params = overlayParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
+            minOf(context.dp(380), availableWidth).coerceAtLeast(1),
             WindowManager.LayoutParams.WRAP_CONTENT,
             Gravity.TOP or Gravity.CENTER_HORIZONTAL,
         ).apply {
             y = context.statusBarHeight() + context.dp(46)
         }
-        runCatching { windowManager.addView(root, params) }.onSuccess { barView = root }
+        runCatching { windowManager.addView(root, params) }.onSuccess {
+            barView = root
+            showDetailsIfSelected(debug)
+        }
     }
 
     private fun selectLayer(next: Layer) {
+        if (next == layer) return
+        layerChangedAt = SystemClock.uptimeMillis()
         layer = next
         styleChips()
         val d = data ?: return
         canvasView?.let { v ->
             v.update(d, next)
-            v.visibility = if (next == Layer.HIDE) View.INVISIBLE else View.VISIBLE
+            v.visibility = if (next.drawsOnCanvas) View.VISIBLE else View.INVISIBLE
         }
+        showDetailsIfSelected(d)
+    }
+
+    private fun showDetailsIfSelected(debug: ScreenDebugData) {
+        val root = barView ?: return
+        if (layer != Layer.LIST) {
+            detailsView?.visibility = View.GONE
+            return
+        }
+        val panel = detailsView ?: screenDebugPanel(context, windowManager, debug).also {
+            root.addView(it)
+            detailsView = it
+        }
+        panel.visibility = View.VISIBLE
     }
 
     private fun styleChips() {
         for ((l, tv) in chips) {
             val selected = l == layer
+            tv.isSelected = selected
             tv.setTextColor(if (selected) Color.WHITE else Color.rgb(195, 204, 218))
             tv.background = GradientDrawable().apply {
                 setColor(if (selected) Color.rgb(34, 139, 230) else Color.argb(90, 255, 255, 255))
@@ -205,12 +241,12 @@ internal class ScreenDebugOverlay(private val context: Context, private val wind
 
         private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            strokeWidth = 2f * density
+            strokeWidth = 1.4f * density
         }
         private val dashedPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            strokeWidth = 1.5f * density
-            pathEffect = DashPathEffect(floatArrayOf(6f * density, 4f * density), 0f)
+            strokeWidth = 1.25f * density
+            pathEffect = DashPathEffect(floatArrayOf(5f * density, 3f * density), 0f)
         }
         private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
@@ -220,9 +256,9 @@ internal class ScreenDebugOverlay(private val context: Context, private val wind
         }
         private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
-            textSize = 10f * density
-            isFakeBoldText = true
+            textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 8.5f, resources.displayMetrics)
         }
+        private val badges = mutableListOf<RectF>()
 
         fun update(debug: ScreenDebugData, next: Layer) {
             data = debug
@@ -232,128 +268,121 @@ internal class ScreenDebugOverlay(private val context: Context, private val wind
 
         override fun onDraw(canvas: Canvas) {
             val d = data ?: return
-            if (layer == Layer.HIDE) return
+            badges.clear()
             when (layer) {
                 Layer.ALL -> drawAll(canvas, d)
                 Layer.OCR -> drawOcr(canvas, d)
                 Layer.GROUP -> drawGroups(canvas, d)
                 Layer.SLOT -> drawSlots(canvas, d)
-                Layer.HIDE -> Unit
+                Layer.LIST, Layer.HIDE -> Unit
             }
         }
 
         private fun drawAll(canvas: Canvas, d: ScreenDebugData) {
-            // 1. OCRで除外された候補（赤細枠）
-            strokePaint.strokeWidth = 1.5f * density
-            strokePaint.color = Color.argb(210, 240, 65, 65)
-            for (c in d.candidates) {
-                if (!c.accepted) {
-                    canvas.drawRect(c.bounds, strokePaint)
-                    val conf = c.confidence?.let { " ${"%.2f".format(it)}" }.orEmpty()
-                    drawTag(canvas, c.bounds.left, c.bounds.top, "${c.sourceLabel}$conf ${c.dropReason.orEmpty()}", Color.argb(200, 190, 35, 35))
-                }
+            d.units.forEach { it.drawnRect?.let { drawn -> drawSlot(canvas, drawn) } }
+            strokePaint.color = RED
+            strokePaint.strokeWidth = density
+            for (candidate in d.candidates) {
+                if (candidate.outcome is OcrCandidateOutcome.Filtered) canvas.drawRect(candidate.bounds, strokePaint)
             }
-            // 2. 最終描画エリア（シアン枠＋薄塗り）とグルーピング枠（黄）
-            strokePaint.strokeWidth = 2f * density
-            for ((i, u) in d.units.withIndex()) {
-                if (u.skipReason != null) {
-                    dashedPaint.color = Color.argb(230, 255, 80, 200)
-                    canvas.drawRect(u.block.bounds, dashedPaint)
-                    drawTag(canvas, u.block.bounds.left, u.block.bounds.top, "#${i + 1} 除外:${u.skipReason}", Color.argb(215, 180, 30, 130))
-                } else {
-                    u.drawnRect?.let { drawn ->
-                        fillPaint.color = Color.argb(45, 0, 210, 255)
-                        canvas.drawRect(drawn, fillPaint)
-                        strokePaint.color = Color.argb(230, 0, 200, 245)
-                        canvas.drawRect(drawn, strokePaint)
-                    }
-                    strokePaint.color = Color.argb(220, 255, 205, 40)
-                    canvas.drawRect(u.block.bounds, strokePaint)
-                }
-            }
+            strokePaint.strokeWidth = 1.4f * density
+            drawUnits(canvas, d, showDirection = false)
         }
 
         private fun drawOcr(canvas: Canvas, d: ScreenDebugData) {
-            strokePaint.strokeWidth = 2f * density
-            for (c in d.candidates) {
-                val (strokeColor, bgColor) = when {
-                    c.paddle && c.accepted -> Color.rgb(30, 210, 80) to Color.argb(210, 15, 140, 50)
-                    c.paddle && !c.accepted -> Color.rgb(240, 60, 60) to Color.argb(215, 190, 30, 30)
-                    !c.paddle && c.accepted -> Color.rgb(60, 160, 255) to Color.argb(205, 25, 100, 195)
-                    else -> Color.rgb(255, 155, 40) to Color.argb(205, 185, 95, 15)
+            for (candidate in d.candidates) {
+                val color = when (candidate.outcome) {
+                    OcrCandidateOutcome.Accepted -> if (candidate.paddle) GREEN else BLUE
+                    is OcrCandidateOutcome.Filtered -> RED
+                    OcrCandidateOutcome.NotSelected -> continue
                 }
-                strokePaint.color = strokeColor
-                canvas.drawRect(c.bounds, strokePaint)
-                val conf = c.confidence?.let { " ${"%.2f".format(it)}" }.orEmpty()
-                val reason = c.dropReason?.let { " [$it]" }.orEmpty()
-                val snippet = c.text.replace("\n", " ").take(8)
-                drawTag(canvas, c.bounds.left, c.bounds.top, "${c.sourceLabel}$conf$reason $snippet".trim(), bgColor)
+                strokePaint.color = color
+                canvas.drawRect(candidate.bounds, strokePaint)
+                val badge = when {
+                    candidate.text.isBlank() -> "空"
+                    candidate.paddle -> "PP" + candidate.confidence?.let { " ${formatConfidence(it)}" }.orEmpty()
+                    else -> "ML"
+                }
+                drawBadge(canvas, candidate.bounds, badge, color)
             }
         }
 
         private fun drawGroups(canvas: Canvas, d: ScreenDebugData) {
-            // 1. 占めてよい範囲 room（薄い紫の破線）
-            dashedPaint.color = Color.argb(170, 185, 120, 255)
+            dashedPaint.color = Color.argb(140, 185, 120, 255)
             for (u in d.units) {
                 u.block.room?.let { room -> canvas.drawRect(room, dashedPaint) }
             }
-            // 2. グルーピングされた単位（黄＝訳す、赤破線＝除外）
-            strokePaint.strokeWidth = 2.5f * density
+            drawUnits(canvas, d, showDirection = true)
+        }
+
+        private fun drawUnits(canvas: Canvas, d: ScreenDebugData, showDirection: Boolean) {
             for ((i, u) in d.units.withIndex()) {
-                val dir = if (u.block.vertical) "縦" else "横"
-                if (u.skipReason == null) {
-                    strokePaint.color = Color.rgb(255, 205, 40)
-                    canvas.drawRect(u.block.bounds, strokePaint)
-                    drawTag(canvas, u.block.bounds.left, u.block.bounds.top, "#${i + 1} $dir 訳す", Color.argb(215, 180, 130, 10))
+                val bounds = u.block.bounds
+                val id = "#${i + 1}"
+                val reason = u.skipReason
+                if (reason == null) {
+                    strokePaint.color = YELLOW
+                    canvas.drawRect(bounds, strokePaint)
+                    val badge = if (showDirection) "$id ${u.direction}" else id
+                    drawBadge(canvas, bounds, badge, YELLOW)
                 } else {
-                    dashedPaint.color = Color.rgb(245, 70, 70)
-                    canvas.drawRect(u.block.bounds, dashedPaint)
-                    drawTag(canvas, u.block.bounds.left, u.block.bounds.top, "#${i + 1} $dir 除外:${u.skipReason}", Color.argb(215, 195, 35, 35))
+                    dashedPaint.color = RED
+                    canvas.drawRect(bounds, dashedPaint)
+                    val prefix = if (showDirection) "除:" else ""
+                    val shortReason = when (reason) {
+                        "崩れ判定" -> "崩れ"
+                        "文字数不足" -> "短い"
+                        "ステータスバー上" -> "画面上端"
+                        else -> reason
+                    }
+                    drawBadge(canvas, bounds, "$id $prefix$shortReason", RED)
                 }
             }
         }
 
         private fun drawSlots(canvas: Canvas, d: ScreenDebugData) {
-            // 1. 占めてよい範囲 room（薄い紫）
-            dashedPaint.color = Color.argb(120, 185, 120, 255)
-            for (u in d.units) {
-                if (u.skipReason == null) {
-                    u.block.room?.let { room -> canvas.drawRect(room, dashedPaint) }
-                }
-            }
-            // 2. 最終描画エリア（シアン塗り・実線）と元の文字範囲（白破線）＋面積比
-            strokePaint.strokeWidth = 2.5f * density
+            dashedPaint.color = Color.WHITE
             for ((i, u) in d.units.withIndex()) {
                 val drawn = u.drawnRect ?: continue
-                fillPaint.color = Color.argb(65, 0, 210, 255)
-                canvas.drawRect(drawn, fillPaint)
-                strokePaint.color = Color.rgb(0, 215, 255)
-                canvas.drawRect(drawn, strokePaint)
-
-                dashedPaint.color = Color.argb(230, 255, 255, 255)
+                drawSlot(canvas, drawn)
                 canvas.drawRect(u.block.bounds, dashedPaint)
-
-                val origArea = max(1, u.block.bounds.width() * u.block.bounds.height()).toFloat()
-                val drawnArea = max(1, drawn.width() * drawn.height()).toFloat()
-                val ratio = drawnArea / origArea
-                val kind = if (u.expanded) "広" else "原"
-                drawTag(canvas, drawn.left, drawn.top, "#${i + 1} ${"%.1f".format(ratio)}x($kind) ${drawn.width()}x${drawn.height()}", Color.argb(215, 0, 125, 165))
+                drawBadge(canvas, drawn, "#${i + 1} ${u.drawScale(drawn)}", CYAN)
             }
         }
 
-        private fun drawTag(canvas: Canvas, left: Int, top: Int, text: String, bgColor: Int) {
-            val padX = 3f * density
-            val padY = 2f * density
+        private fun drawSlot(canvas: Canvas, bounds: Rect) {
+            fillPaint.color = Color.argb(32, 0, 210, 255)
+            canvas.drawRect(bounds, fillPaint)
+            strokePaint.color = CYAN
+            canvas.drawRect(bounds, strokePaint)
+        }
+
+        private fun drawBadge(canvas: Canvas, bounds: Rect, text: String, color: Int) {
+            val padX = 2f * density
             val fm = labelPaint.fontMetrics
-            val textW = labelPaint.measureText(text)
-            val textH = fm.descent - fm.ascent
-            val boxW = textW + padX * 2
-            val boxH = textH + padY * 2
-            val x = left.toFloat().coerceIn(0f, max(0f, width - boxW))
-            val y = (top - boxH).coerceIn(0f, max(0f, height - boxH))
-            labelBgPaint.color = bgColor
-            canvas.drawRect(x, y, x + boxW, y + boxH, labelBgPaint)
-            canvas.drawText(text, x + padX, y + padY - fm.ascent, labelPaint)
+            val boxW = labelPaint.measureText(text) + padX * 2
+            val boxH = fm.descent - fm.ascent
+            val x = bounds.left.toFloat().coerceIn(0f, max(0f, width - boxW))
+            // 狭い行間でバッジが重なる場合も、枠と訳文は読めるようにする。
+            for (top in floatArrayOf(bounds.top - boxH, bounds.bottom.toFloat())) {
+                val y = top.coerceIn(0f, max(0f, height - boxH))
+                val box = RectF(x, y, x + boxW, y + boxH)
+                if (badges.any { RectF.intersects(it, box) }) continue
+                badges += box
+                labelBgPaint.color = Color.argb(210, 15, 18, 22)
+                labelPaint.color = color
+                canvas.drawRect(box, labelBgPaint)
+                canvas.drawText(text, x + padX, y - fm.ascent, labelPaint)
+                return
+            }
+        }
+
+        private companion object {
+            val RED = Color.rgb(255, 100, 100)
+            val GREEN = Color.rgb(70, 230, 120)
+            val BLUE = Color.rgb(100, 185, 255)
+            val YELLOW = Color.rgb(255, 218, 65)
+            val CYAN = Color.rgb(65, 220, 255)
         }
     }
 }

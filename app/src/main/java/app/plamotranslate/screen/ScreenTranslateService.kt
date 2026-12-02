@@ -547,8 +547,11 @@ class ScreenTranslateService : Service() {
                 val own = thumb?.let { t -> ScreenChange.mask(t, ownControls) }
                 if (startJudge.feed(thumb, now, own)) dispatch(SessionEvent.Settled)
             }
-            // デバッグの枠が映り込んだフレームは、元の画面の変化の判定には使わない。
-            if (validity.active && thumb != null && debugOverlay?.isDrawing != true) {
+            // 枠・一覧の表示中や切替直後のフレームは、元の画面の変化の判定には使わない。
+            val diagnostics = debugOverlay
+            val debugVisible = diagnostics != null &&
+                (diagnostics.isDrawing || (sample != null && sample.second <= diagnostics.layerChangedAt + HIDE_SETTLE_MS))
+            if (validity.active && thumb != null && !debugVisible) {
                 val own = overlay?.occupiedRects().orEmpty().map { it.toBox() } + ownControls
                 val boxes = overlay?.boxBounds.orEmpty().map { it.toBox() }
                 val verdict = validity.feed(thumb, boxes, own, watchOutside = state.watchOutside)

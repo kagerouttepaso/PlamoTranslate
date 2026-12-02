@@ -8,6 +8,16 @@ import org.junit.Test
 /** 行を採る方針（[ChoicePolicy]）。認識器を足したら、ここの表の試験も足す。 */
 class ChoicePolicyTest {
     @Test
+    fun OCRの途中経過はフィルタで落ちた候補と選ばれなかった候補を区別する() {
+        val source = Source.PADDLE_KO
+        assertEquals(OcrCandidateOutcome.Accepted, candidateOutcome(source, "상점", 0.95f, selected = true))
+        assertEquals(OcrCandidateOutcome.NotSelected, candidateOutcome(source, "상점", 0.95f, selected = false))
+        assertEquals(OcrCandidateOutcome.Filtered("確信度不足"), candidateOutcome(source, "상점", 0.79f, selected = false))
+        assertEquals(OcrCandidateOutcome.Filtered("ハングルなし"), candidateOutcome(source, "13/224", 0.95f, selected = false))
+        assertEquals(OcrCandidateOutcome.Filtered("認識が空"), candidateOutcome(source, "", 0f, selected = false))
+    }
+
+    @Test
     fun PP_OCR韓国語は確信度の下限未満の行を採らない() {
         assertTrue(ChoicePolicy.accepts(Source.PADDLE_KO, "업적", 0.99f))
         assertTrue(ChoicePolicy.accepts(Source.PADDLE_KO, "거두!", ChoicePolicy.PADDLE_KO_MIN_CONFIDENCE))

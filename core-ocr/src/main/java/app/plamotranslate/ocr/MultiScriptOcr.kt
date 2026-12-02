@@ -1,6 +1,7 @@
 package app.plamotranslate.ocr
 
 import android.graphics.Bitmap
+import android.graphics.Rect
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
 import com.google.mlkit.vision.text.japanese.JapaneseTextRecognizerOptions
@@ -11,6 +12,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import java.io.File
+import java.util.Collections
+import java.util.IdentityHashMap
 
 /**
  * 文字認識が計算資源を借りる口。ML Kit はスレッド数を指定できないので、文字認識の1回分（並べて動かす認識器すべて）で
@@ -114,27 +117,41 @@ class MultiScriptOcr(private val paddleDir: File? = null, private val compute: O
         val raw: Map<Source, List<Candidate>>,
         val detSize: String?,
     ) {
-        fun candidates(finalLines: List<OcrLine>, labelSuffix: String = ""): List<OcrCandidateTrace> =
-            raw.flatMap { (source, candidates) ->
-                candidates.map { candidate ->
-                    // 同じ座標・文字を別の認識器も返しうる。BlockMerger が引き継いだ Rect の参照で候補を照合する。
-                    val reason = when {
-                        candidate.text.isBlank() -> "認識が空"
-                        finalLines.any { it.bounds === candidate.bounds } -> null
-                        lines.any { it.bounds === candidate.bounds } -> "白縁の読み比べで除外"
-                        else -> ChoicePolicy.rejectionReason(source, candidate.text, candidate.confidence) ?: "行の選択で除外"
-                    }
-                    OcrCandidateTrace(
+        fun candidates(finalLines: List<OcrLine>, labelSuffix: String = ""): List<OcrCandidateTrace> = buildList {
+            // 同じ座標・文字を別の認識器も返しうる。BlockMerger が引き継いだ Rect の参照で候補を照合する。
+            val selected = Collections.newSetFromMap(IdentityHashMap<Rect, Boolean>())
+            finalLines.mapTo(selected) { it.bounds }
+            val fromReader = Collections.newSetFromMap(IdentityHashMap<Rect, Boolean>())
+            for ((source, candidates) in raw) {
+                for (candidate in candidates) {
+                    fromReader.add(candidate.bounds)
+                    add(OcrCandidateTrace(
                         sourceLabel = source.shortLabel() + labelSuffix,
                         paddle = source == Source.PADDLE_ZH_JA || source == Source.PADDLE_KO,
                         text = candidate.text,
-                        bounds = android.graphics.Rect(candidate.bounds),
+                        bounds = Rect(candidate.bounds),
                         confidence = candidate.confidence,
-                        accepted = reason == null,
-                        dropReason = reason,
-                    )
+                        outcome = candidateOutcome(source, candidate.text, candidate.confidence, candidate.bounds in selected),
+                    ))
                 }
             }
+
+            // 字の位置から組み直した縦の列は、認識器が直接返した候補の中にはない。
+            val columnSource = Source.entries.firstOrNull { it.buildsColumns && it in raw }
+            if (columnSource != null) {
+                for (line in lines) {
+                    if (line.bounds !in selected || line.bounds in fromReader) continue
+                    add(OcrCandidateTrace(
+                        sourceLabel = columnSource.shortLabel() + labelSuffix,
+                        paddle = false,
+                        text = line.text,
+                        bounds = Rect(line.bounds),
+                        confidence = null,
+                        outcome = OcrCandidateOutcome.Accepted,
+                    ))
+                }
+            }
+        }
     }
 
     override fun close() {
