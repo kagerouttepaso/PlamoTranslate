@@ -1,8 +1,6 @@
 package app.plamotranslate.ocr
 
 import android.graphics.Bitmap
-import android.graphics.Rect
-import app.plamotranslate.log.Logs
 import java.lang.Character.UnicodeScript
 
 /**
@@ -39,18 +37,13 @@ object OutlinedText {
     fun pick(primary: List<OcrLine>, alternate: List<OcrLine>): List<OcrLine> {
         val result = primary.toMutableList()
         for (alt in alternate) {
-            val overlapping = result.filter { overlaps(it.bounds, alt.bounds) }
+            val overlapping = result.filter { Geometry.overlaps(it.bounds, alt.bounds, 0.5f) }
             if (overlapping.isEmpty()) {
                 if (!TextQuality.looksGarbled(alt.text) && alt.text.count { it.isLetter() } >= 2) result += alt
                 continue
             }
             val primaryScore = overlapping.sumOf { score(it) }
             if (score(alt) > primaryScore + MARGIN) {
-                // 読み取った文字を含むので、詳しい記録を残すとき（デバッグ版の既定、正式版は詳細設定で選ぶ）だけ書く（Logs.text）
-                Logs.text {
-                    "白縁の読み比べ: 元「${overlapping.joinToString("／") { it.text }}」${primaryScore}点を、" +
-                        "最小値の画像の「${alt.text}」${score(alt)}点に置き換えた"
-                }
                 result.removeAll(overlapping.toSet())
                 result += alt
             }
@@ -84,14 +77,6 @@ object OutlinedText {
         UnicodeScript.HIRAGANA, UnicodeScript.KATAKANA -> script == Script.KANA
         UnicodeScript.LATIN -> script == Script.LATIN
         else -> false
-    }
-
-    /** 小さい方の面積の半分以上が重なるか（同じ行を2つの画像で読んだもの）。 */
-    private fun overlaps(a: Rect, b: Rect): Boolean {
-        val r = Rect()
-        if (!r.setIntersect(a, b)) return false
-        val smaller = minOf(a.width() * a.height(), b.width() * b.height()).coerceAtLeast(1)
-        return r.width() * r.height() * 2 >= smaller
     }
 
     /** 置き換えるのに要る点の差（同じくらいなら元の読み取りを残す）。 */

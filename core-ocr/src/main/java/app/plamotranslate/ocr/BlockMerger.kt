@@ -28,8 +28,6 @@ internal data class Candidate(
  * 認識器の能力は [Source]、採る方針（確信度の下限・優先順）は [ChoicePolicy] が持ち、ここでは認識器の名前で分岐しない。
  */
 internal object BlockMerger {
-    private const val SAME_LINE_IOU = 0.4f
-
     /** 同じ位置の行を、認識器ごとに読んだ版。 */
     private class LineGroup(val bounds: Rect) {
         val versions = mutableMapOf<Source, Candidate>()
@@ -48,6 +46,7 @@ internal object BlockMerger {
         read: Map<Source, List<Candidate>>,
         glyphs: List<Glyph> = emptyList(),
         paddleKoMinConfidence: Float = ChoicePolicy.PADDLE_KO_MIN_CONFIDENCE,
+        language: OcrLanguage,
     ): List<OcrLine> {
         val lines = read.mapValues { (source, list) ->
             list.filter { ChoicePolicy.accepts(source, it.text, it.confidence, paddleKoMinConfidence) }
@@ -80,7 +79,7 @@ internal object BlockMerger {
             }
             for (c in list) {
                 val tagged = if (c.source == source) c else c.copy(source = source)
-                val group = groups.firstOrNull { Geometry.iou(it.bounds, tagged.bounds) >= SAME_LINE_IOU }
+                val group = groups.firstOrNull { Geometry.iou(it.bounds, tagged.bounds) >= Geometry.SAME_LINE_IOU }
                 if (group == null) {
                     groups += LineGroup(Rect(tagged.bounds)).also { it.versions[source] = tagged }
                 } else if (source !in group.versions) {
@@ -91,7 +90,10 @@ internal object BlockMerger {
 
         return groups.map { it.pick() }
             .filter { it.text.isNotBlank() }
-            .map { OcrLine(it.text, it.bounds, ScriptDetector.detect(it.text)) }
+            .map {
+                val text = ChineseOcrText.restore(it.text, language, it.source)
+                OcrLine(text, it.bounds, ScriptDetector.detect(text))
+            }
             // 行は上から並べるだけ。単位の読み順は、まとめた後に中核（ReadingOrder）が決める
             .sortedWith(compareBy({ it.bounds.top }, { it.bounds.left }))
     }

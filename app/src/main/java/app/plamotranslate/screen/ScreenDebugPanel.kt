@@ -68,7 +68,7 @@ internal class ScreenDebugCard(
                 rows.candidate(selected)
                 debug.candidates.forEachIndexed { index, candidate ->
                     if (index != selection.index && debug.candidateLines[index] == null &&
-                        bestDebugMatch(selected.bounds, listOf(candidate.bounds)) != null
+                        sameDebugLine(selected.bounds, candidate.bounds)
                     ) rows.candidate(candidate)
                 }
                 rows.heading("翻訳単位・描画枠なし")
@@ -140,7 +140,7 @@ private fun debugScroll(context: Context, windowManager: WindowManager, rows: Vi
 private fun OcrCandidateTrace.description(): String {
     val decision = when (val result = outcome) {
         OcrCandidateOutcome.Accepted -> "採用"
-        OcrCandidateOutcome.NotSelected -> "別の候補を採用"
+        OcrCandidateOutcome.NotSelected -> "不採用"
         is OcrCandidateOutcome.Filtered -> "除外 ${result.reason}"
     }
     val score = confidence?.let { String.format(Locale.ROOT, "%.2f", it) } ?: "—"

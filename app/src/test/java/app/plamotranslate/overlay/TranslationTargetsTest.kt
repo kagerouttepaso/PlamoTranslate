@@ -3,8 +3,9 @@ package app.plamotranslate.overlay
 import android.graphics.Rect
 import app.plamotranslate.llm.Language
 import app.plamotranslate.ocr.Script
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
+import app.plamotranslate.ocr.ScriptDetector
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 import app.plamotranslate.pipeline.layout.UnitKind
 
@@ -18,22 +19,30 @@ class TranslationTargetsTest {
     @Test
     fun japaneseIsSkippedOnlyWhenTargetIsJapanese() {
         val sign = block("押してください", Script.KANA)
-        assertFalse(sign.needsTranslation(Language.JA))
-        assertTrue(sign.needsTranslation(Language.EN))
-        assertTrue(sign.needsTranslation(Language.KO))
+        assertEquals("日本語", sign.skipReason(0, Language.JA))
+        assertNull(sign.skipReason(0, Language.EN))
+        assertNull(sign.skipReason(0, Language.KO))
     }
 
     @Test
     fun koreanIsSkippedOnlyWhenTargetIsKorean() {
         val label = block("송풍", Script.HANGUL)
-        assertTrue(label.needsTranslation(Language.JA))
-        assertFalse(label.needsTranslation(Language.KO))
+        assertNull(label.skipReason(0, Language.JA))
+        assertEquals("韓国語", label.skipReason(0, Language.KO))
     }
 
     @Test
     fun koreanBubbleWithMisreadSymbolsAndMixedLettersIsTranslated() {
-        assertTrue(block("안녕… 좋아해♡||", Script.HANGUL).needsTranslation(Language.JA))
-        assertTrue(block("SNS에서 봤어", Script.HANGUL).needsTranslation(Language.JA))
-        assertFalse(block("…♡||", Script.OTHER).needsTranslation(Language.JA))
+        assertNull(block("안녕… 좋아해♡||", Script.HANGUL).skipReason(0, Language.JA))
+        assertNull(block("SNS에서 봤어", Script.HANGUL).skipReason(0, Language.JA))
+        assertEquals("記号・数字", block("…♡||", Script.OTHER).skipReason(0, Language.JA))
+    }
+
+    @Test
+    fun restoredHanReadingCanBeTranslatedIntoJapanese() {
+        val raw = "オ不是"
+        val restored = "才不是"
+        assertEquals("日本語", block(raw, ScriptDetector.detect(raw)).skipReason(0, Language.JA))
+        assertNull(block(restored, ScriptDetector.detect(restored)).skipReason(0, Language.JA))
     }
 }

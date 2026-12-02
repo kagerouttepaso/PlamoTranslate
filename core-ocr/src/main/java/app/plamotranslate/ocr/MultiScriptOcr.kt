@@ -1,7 +1,6 @@
 package app.plamotranslate.ocr
 
 import android.graphics.Bitmap
-import android.graphics.Rect
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
 import com.google.mlkit.vision.text.japanese.JapaneseTextRecognizerOptions
@@ -12,8 +11,6 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import java.io.File
-import java.util.Collections
-import java.util.IdentityHashMap
 
 /**
  * 文字認識が計算資源を借りる口。ML Kit はスレッド数を指定できないので、文字認識の1回分（並べて動かす認識器すべて）で
@@ -61,7 +58,7 @@ class MultiScriptOcr(private val paddleDir: File? = null, private val compute: O
         language: OcrLanguage,
         paddleKoMinConfidence: Float = DEFAULT_PADDLE_KO_MIN_CONFIDENCE,
     ): List<OcrLine> = compute.exclusive { dispatcher ->
-        read(dispatcher, bitmap, Recognizers.of(language), paddleKoMinConfidence).lines
+        read(dispatcher, bitmap, language, Recognizers.of(language), paddleKoMinConfidence)
     }
 
     /**
@@ -73,7 +70,7 @@ class MultiScriptOcr(private val paddleDir: File? = null, private val compute: O
         language: OcrLanguage,
         paddleKoMinConfidence: Float = DEFAULT_PADDLE_KO_MIN_CONFIDENCE,
     ): List<OcrLine> = compute.exclusive { dispatcher ->
-        readOutlined(dispatcher, bitmap, Recognizers.of(language), paddleKoMinConfidence, trace = false).lines
+        readOutlined(dispatcher, bitmap, language, paddleKoMinConfidence)
     }
 
     /** 画面上のデバッグ表示向けに、認識器ごとの候補と最終行を返す。 */
@@ -83,49 +80,59 @@ class MultiScriptOcr(private val paddleDir: File? = null, private val compute: O
         outlined: Boolean = false,
         paddleKoMinConfidence: Float = DEFAULT_PADDLE_KO_MIN_CONFIDENCE,
     ): OcrTraceResult = compute.exclusive { dispatcher ->
-        val use = Recognizers.of(language)
-        if (outlined) readOutlined(dispatcher, bitmap, use, paddleKoMinConfidence, trace = true)
-        else read(dispatcher, bitmap, use, paddleKoMinConfidence, trace = true)
-            .let { OcrTraceResult(it.lines, it.candidates(it.lines), it.detSize) }
+        val original = OcrPassTrace(paddleKoMinConfidence)
+        val alternate = if (outlined) OcrPassTrace(paddleKoMinConfidence) else null
+        val lines = if (outlined) {
+            readOutlined(dispatcher, bitmap, language, paddleKoMinConfidence, original, alternate)
+        } else {
+            read(dispatcher, bitmap, language, Recognizers.of(language), paddleKoMinConfidence, trace = original)
+        }
+        OcrTraceResult(
+            lines,
+            buildList {
+                original.appendCandidates(this, lines)
+                alternate?.appendCandidates(this, lines, labelSuffix = "・白縁")
+            },
+            original.detSize,
+        )
     }
 
     private suspend fun readOutlined(
         dispatcher: CoroutineDispatcher,
         bitmap: Bitmap,
-        use: Set<Source>,
+        language: OcrLanguage,
         paddleKoMinConfidence: Float,
-        trace: Boolean,
-    ): OcrTraceResult = coroutineScope {
+        originalTrace: OcrPassTrace? = null,
+        alternateTrace: OcrPassTrace? = null,
+    ): List<OcrLine> = coroutineScope {
+        val use = Recognizers.of(language)
         // 束ねた後のブロックで比べると、言語の違う行が一緒に束ねられて比べられなかった（2026-11-12）ので、行ごとに比べる
-        val primary = async { read(dispatcher, bitmap, use, paddleKoMinConfidence, trace = trace) }
+        val primary = async { read(dispatcher, bitmap, language, use, paddleKoMinConfidence, trace = originalTrace) }
         val variant = async(dispatcher) {
             val white = OutlinedText.whiteness(bitmap)
             try {
-                read(dispatcher, white, use, paddleKoMinConfidence, light = true, trace = trace)
+                read(dispatcher, white, language, use, paddleKoMinConfidence, light = true, trace = alternateTrace)
             } finally {
                 white.recycle()
             }
         }
-        val original = primary.await()
-        val alternate = variant.await()
-        val lines = OutlinedText.pick(original.lines, alternate.lines)
-        val candidates = if (trace) original.candidates(lines) + alternate.candidates(lines, labelSuffix = "・白縁") else emptyList()
-        OcrTraceResult(lines, candidates, original.detSize)
+        OutlinedText.pick(primary.await(), variant.await())
     }
 
     /** [light] なら重い認識器（[LineReader.heavy]）を使わない。 */
     private suspend fun read(
         dispatcher: CoroutineDispatcher,
         bitmap: Bitmap,
+        language: OcrLanguage,
         use: Set<Source>,
         paddleKoMinConfidence: Float,
         light: Boolean = false,
-        trace: Boolean = false,
-    ): OcrPass = coroutineScope {
+        trace: OcrPassTrace? = null,
+    ): List<OcrLine> = coroutineScope {
         val readings = readers.value.filter { r -> r.sources.any { it in use } && !(light && r.heavy) }
             .map { reader ->
                 async(dispatcher) {
-                    if (trace) reader.readForTrace(bitmap, use) else reader.read(bitmap, use)
+                    if (trace != null) reader.readForTrace(bitmap, use) else reader.read(bitmap, use)
                 }
             }
             .awaitAll()
@@ -134,58 +141,10 @@ class MultiScriptOcr(private val paddleDir: File? = null, private val compute: O
             read = combined,
             glyphs = readings.flatMap { it.glyphs },
             paddleKoMinConfidence = paddleKoMinConfidence,
+            language = language,
         )
-        OcrPass(
-            lines,
-            if (trace) combined else emptyMap(),
-            if (trace) readings.firstNotNullOfOrNull { it.detSize } else null,
-            paddleKoMinConfidence,
-        )
-    }
-
-    private class OcrPass(
-        val lines: List<OcrLine>,
-        val raw: Map<Source, List<Candidate>>,
-        val detSize: String?,
-        private val paddleKoMinConfidence: Float,
-    ) {
-        fun candidates(finalLines: List<OcrLine>, labelSuffix: String = ""): List<OcrCandidateTrace> = buildList {
-            // 同じ座標・文字を別の認識器も返しうる。BlockMerger が引き継いだ Rect の参照で候補を照合する。
-            val selected = Collections.newSetFromMap(IdentityHashMap<Rect, Boolean>())
-            finalLines.mapTo(selected) { it.bounds }
-            val fromReader = Collections.newSetFromMap(IdentityHashMap<Rect, Boolean>())
-            for ((source, candidates) in raw) {
-                for (candidate in candidates) {
-                    fromReader.add(candidate.bounds)
-                    add(OcrCandidateTrace(
-                        sourceLabel = source.shortLabel() + labelSuffix,
-                        paddle = source == Source.PADDLE_ZH_JA || source == Source.PADDLE_KO,
-                        text = candidate.text,
-                        bounds = Rect(candidate.bounds),
-                        confidence = candidate.confidence,
-                        outcome = candidateOutcome(
-                            source, candidate.text, candidate.confidence, candidate.bounds in selected, paddleKoMinConfidence,
-                        ),
-                    ))
-                }
-            }
-
-            // 字の位置から組み直した縦の列は、認識器が直接返した候補の中にはない。
-            val columnSource = Source.entries.firstOrNull { it.buildsColumns && it in raw }
-            if (columnSource != null) {
-                for (line in lines) {
-                    if (line.bounds !in selected || line.bounds in fromReader) continue
-                    add(OcrCandidateTrace(
-                        sourceLabel = columnSource.shortLabel() + labelSuffix,
-                        paddle = false,
-                        text = line.text,
-                        bounds = Rect(line.bounds),
-                        confidence = null,
-                        outcome = OcrCandidateOutcome.Accepted,
-                    ))
-                }
-            }
-        }
+        if (trace != null) trace.record(lines, combined, readings.firstNotNullOfOrNull { it.detSize })
+        lines
     }
 
     override fun close() {

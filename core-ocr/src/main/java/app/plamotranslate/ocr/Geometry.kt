@@ -9,11 +9,15 @@ import kotlin.math.min
  * カメラ翻訳の行の追跡（app の LineTracker）で共通に使う。
  */
 object Geometry {
+    /** 範囲の近い候補を同じ行として扱うときの IoU の下限。 */
+    const val SAME_LINE_IOU = 0.4f
+
     /** 重なりの面積 ÷ 2つを合わせた面積（0〜1）。同じ行を別の認識器が読んだかの判定に使う。 */
     fun iou(a: Rect, b: Rect): Float {
-        val inter = Rect()
-        if (!inter.setIntersect(a, b)) return 0f
-        val i = inter.width().toFloat() * inter.height()
+        val w = min(a.right, b.right) - max(a.left, b.left)
+        val h = min(a.bottom, b.bottom) - max(a.top, b.top)
+        if (w <= 0 || h <= 0) return 0f
+        val i = w.toFloat() * h
         val u = a.width().toFloat() * a.height() + b.width().toFloat() * b.height() - i
         return if (u <= 0f) 0f else i / u
     }

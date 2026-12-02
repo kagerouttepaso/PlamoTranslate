@@ -41,27 +41,24 @@ internal fun selectTargets(
     chooseTargets(blocks, statusBarHeight, target).map { TranslationTarget(it, SlotLayout.slot(it, bitmap, fitBubbles)) }
 
 /**
- * 選ぶ工程：ステータスバー（時刻・通信速度など）にかかる単位と、訳す必要のない単位（[needsTranslation]）を除く。単位は作り変えない。
+ * 選ぶ工程：[skipReason] がある単位を除く。単位は作り変えない。
  */
 internal fun chooseTargets(blocks: List<TextBlock>, statusBarHeight: Int, target: Language): List<TextBlock> =
-    blocks.filter { it.bounds.top >= statusBarHeight && it.needsTranslation(target) }
+    blocks.filter { it.skipReason(statusBarHeight, target) == null }
 
 /**
- * 訳す必要がある文字か。訳先が日本語なら、仮名を含む（日本語の）ブロックと、
+ * 訳さない理由。訳先が日本語なら、仮名を含む（日本語の）ブロックと、
  * 文字を含まないブロック（数字・記号だけ）は飛ばす。欧文は1文字だけのブロックも飛ばすが、
  * 漢字・ハングルは1文字でも意味を持つので訳す（漫画の「咦」「嘟」、2026-11-05評価）。
  * 誤読が混ざっていても、せりふの訳が丸ごと抜けないよう翻訳に渡す。
  */
-internal fun TextBlock.needsTranslation(target: Language): Boolean = skipReason(statusBarHeight = Int.MIN_VALUE, target = target) == null
-
-/** 選ぶ工程でこの単位を訳さない理由。訳す対象なら null（画面上のデバッグ表示にも使う）。 */
 internal fun TextBlock.skipReason(statusBarHeight: Int, target: Language): String? {
     if (bounds.top < statusBarHeight) return "ステータスバー上"
+    if (script == Script.OTHER) return "記号・数字"
     val letters = text.count { it.isLetter() }
     val minLetters = if (script == Script.HAN || script == Script.HANGUL) 1 else 2
     if (letters < minLetters) return "文字数不足"
     return when (script) {
-        Script.OTHER -> "記号・数字"
         Script.KANA -> if (target == Language.JA) "日本語" else null
         Script.HANGUL -> if (target == Language.KO) "韓国語" else null
         else -> null

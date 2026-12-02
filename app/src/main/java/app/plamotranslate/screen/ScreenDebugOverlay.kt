@@ -48,12 +48,14 @@ internal class ScreenDebugOverlay(
     val showsTranslation: Boolean
         get() = barView == null || layer == DebugLayer.ALL || layer == DebugLayer.HIDE
 
+    val isVisible: Boolean get() = visible && barView != null
+
     /** 切替直前の枠や一覧が写った画像を、画面変化の判定に使わないための時刻。 */
     var layerChangedAt = 0L
         private set
 
     val isDrawing: Boolean
-        get() = visible && barView != null && (
+        get() = isVisible && (
             touchCanvas?.visibility == View.VISIBLE || overviewIsShared || overviewHost != null ||
                 listView?.visibility == View.VISIBLE
         )

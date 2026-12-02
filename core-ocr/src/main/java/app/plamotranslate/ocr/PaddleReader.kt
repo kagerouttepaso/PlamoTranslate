@@ -2,6 +2,7 @@ package app.plamotranslate.ocr
 
 import ai.onnxruntime.OrtSession
 import android.graphics.Bitmap
+import android.graphics.Rect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -19,27 +20,35 @@ internal class PaddleReader(
     override val sources: Set<Source> = recognizers.keys
     override val heavy = true
 
-    override suspend fun read(bitmap: Bitmap, wanted: Set<Source>): LineReading = read(bitmap, wanted, trace = false)
+    override suspend fun read(bitmap: Bitmap, wanted: Set<Source>): LineReading =
+        read(bitmap, wanted, onInputSize = null)
 
-    override suspend fun readForTrace(bitmap: Bitmap, wanted: Set<Source>): LineReading = read(bitmap, wanted, trace = true)
+    override suspend fun readForTrace(bitmap: Bitmap, wanted: Set<Source>): LineReading {
+        var detSize: String? = null
+        val reading = read(bitmap, wanted) { w, h -> detSize = "${w}x${h}" }
+        return LineReading(reading.lines, reading.glyphs, detSize)
+    }
 
-    private suspend fun read(bitmap: Bitmap, wanted: Set<Source>, trace: Boolean): LineReading = withContext(Dispatchers.Default) {
+    private suspend fun read(
+        bitmap: Bitmap,
+        wanted: Set<Source>,
+        onInputSize: ((Int, Int) -> Unit)?,
+    ): LineReading = withContext(Dispatchers.Default) {
         val use = recognizers.filterKeys { it in wanted }
         if (use.isEmpty()) return@withContext LineReading(emptyMap())
-        var detSize: String? = null
-        val onInputSize: ((Int, Int) -> Unit)? = if (trace) { w, h -> detSize = "${w}x${h}" } else null
         val boxes = detector.detect(bitmap, onInputSize)
         val lines = use.keys.associateWith { mutableListOf<Candidate>() }
         for (box in boxes) {
             for ((source, recognizer) in use) {
                 coroutineContext.ensureActive()
                 val recognized = recognizer.recognize(bitmap, box)
-                if (recognized == null && !trace) continue
-                val bounds = if (trace) android.graphics.Rect(box) else box
+                if (recognized == null && onInputSize == null) continue
+                // 診断では認識器ごとの候補を Rect の参照で区別する。
+                val bounds = if (onInputSize != null) Rect(box) else box
                 lines.getValue(source) += Candidate(recognized?.first.orEmpty(), bounds, source, recognized?.second)
             }
         }
-        LineReading(lines, detSize = detSize)
+        LineReading(lines)
     }
 
     override fun close() {

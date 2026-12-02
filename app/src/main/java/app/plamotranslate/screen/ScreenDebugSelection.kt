@@ -1,6 +1,7 @@
 package app.plamotranslate.screen
 
 import android.graphics.Rect
+import app.plamotranslate.ocr.Geometry
 import app.plamotranslate.ocr.OcrCandidateOutcome
 import app.plamotranslate.ocr.OcrCandidateTrace
 import app.plamotranslate.ocr.OcrLine
@@ -14,31 +15,23 @@ internal sealed interface DebugSelection {
 internal fun matchDebugCandidates(lines: List<OcrLine>, candidates: List<OcrCandidateTrace>): List<Int?> {
     val lineBounds = lines.map { it.bounds }
     return candidates.map { candidate ->
-        val exact = lines.indexOfFirst { it.bounds == candidate.bounds && it.text == candidate.text }
-        if (exact >= 0) exact else bestDebugMatch(candidate.bounds, lineBounds)
+        candidate.selectedLineIndex ?: bestDebugMatch(candidate.bounds, lineBounds)
     }
 }
 
-internal fun bestDebugMatch(bounds: Rect, others: List<Rect>): Int? {
+internal fun sameDebugLine(a: Rect, b: Rect): Boolean = Geometry.iou(a, b) >= Geometry.SAME_LINE_IOU
+
+private fun bestDebugMatch(bounds: Rect, others: List<Rect>): Int? {
     var best = 0f
     var result: Int? = null
     for ((index, other) in others.withIndex()) {
-        val overlap = lineOverlap(bounds, other)
+        val overlap = Geometry.iou(bounds, other)
         // 短い候補が別の長い行にすっぽり入るだけでは、同じ行とみなさない。
-        if (overlap < 0.4f || overlap <= best) continue
+        if (overlap < Geometry.SAME_LINE_IOU || overlap <= best) continue
         best = overlap
         result = index
     }
     return result
-}
-
-private fun lineOverlap(a: Rect, b: Rect): Float {
-    val w = minOf(a.right, b.right) - maxOf(a.left, b.left)
-    val h = minOf(a.bottom, b.bottom) - maxOf(a.top, b.top)
-    if (w <= 0 || h <= 0) return 0f
-    val shared = w.toFloat() * h
-    val union = a.width().toFloat() * a.height() + b.width().toFloat() * b.height() - shared
-    return shared / union
 }
 
 internal fun ScreenDebugData.selectionForCandidate(index: Int): DebugSelection {

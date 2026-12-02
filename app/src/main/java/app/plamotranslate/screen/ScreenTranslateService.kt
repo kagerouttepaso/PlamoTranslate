@@ -88,6 +88,7 @@ class ScreenTranslateService : Service() {
     private var menu: ScreenMenu? = null
     private var touchWatcher: TouchWatcher? = null
     private val preferences by lazy { ScreenPreferences(this) }
+    private val advancedPreferences by lazy { AdvancedPreferences(this) }
     private val ocr by lazy { MultiScriptOcr(ModelCatalog.ocrDir(this), AndroidCpuCompute) }
 
     /** 翻訳のメモリのキャッシュ。1回の翻訳ごとに開く翻訳のストリームで共有する（モデルを切り替えても捨てず、品質で選ぶ。永続キャッシュを消したら捨てる）。 */
@@ -160,7 +161,7 @@ class ScreenTranslateService : Service() {
         orientation = resources.configuration.orientation
 
         val wm = getSystemService(WindowManager::class.java)
-        if (AdvancedPreferences(this).computeMonitor) computeOverlay = ScreenComputeOverlay(this, wm)
+        if (advancedPreferences.computeMonitor) computeOverlay = ScreenComputeOverlay(this, wm)
         overlay = TranslationOverlay(this, wm).also {
             it.onStatusLayout = ::placeComputeOverlay
             it.onStatusTap = { dispatch(SessionEvent.StatusTapped) }
@@ -292,7 +293,7 @@ class ScreenTranslateService : Service() {
             val hiddenAt = SystemClock.uptimeMillis()
             hiding = true
             val captured = try {
-                val hadDebugOverlay = debugOverlay?.let { it.isDrawing || it.barBounds != null } == true
+                val hadDebugOverlay = debugOverlay?.isVisible == true
                 button?.setVisible(false)
                 overlay?.clear()
                 debugOverlay?.clear()
@@ -354,9 +355,8 @@ class ScreenTranslateService : Service() {
             val t0 = SystemClock.uptimeMillis()
             var error: String? = null
             var waitMillis = 0L
-            val preferences = AdvancedPreferences(this@ScreenTranslateService)
-            val showDebug = preferences.screenDebugOverlay
-            val paddleKoMinConfidence = preferences.paddleKoMinConfidence
+            val showDebug = advancedPreferences.screenDebugOverlay
+            val paddleKoMinConfidence = advancedPreferences.paddleKoMinConfidence
             var candidates: List<OcrCandidateTrace>? = null
             var detSize: String? = null
             val lines = try {
@@ -502,11 +502,12 @@ class ScreenTranslateService : Service() {
         }
     }
 
-    /** 訳の枠を隠して枠の下を撮り、判定Bで原文が変わったかを見る。変わっていれば理由、変わっていないか見られなければ null。 */
+    /** 重ね表示を隠して撮り、判定Bで原文が変わったかを見る。変わっていれば理由を返す。 */
     private suspend fun peekUnderBoxes(w: Work, frames: Int, interval: Long): String? {
         val capturer = capturer ?: return null
         val overlay = overlay ?: return null
-        val boxes = overlay.boxBounds.takeIf { it.isNotEmpty() } ?: return null
+        val boxes = overlay.boxBounds
+        if (boxes.isEmpty() && debugOverlay?.isDrawing != true) return null
         hiding = true
         val thumbs = mutableListOf<Thumb>()
         try {
@@ -527,10 +528,16 @@ class ScreenTranslateService : Service() {
         } finally {
             if (work === w) hiding = false
         }
-        val verdict = if (thumbs.isEmpty()) Validity.Valid else {
-            validity.peek(if (thumbs.size >= 3) ScreenChange.median(thumbs) else thumbs.last(), boxes.map { it.toBox() })
+        if (thumbs.isEmpty()) return null
+        val clean = if (thumbs.size >= 3) ScreenChange.median(thumbs) else thumbs.last()
+        val verdict = if (boxes.isNotEmpty()) {
+            validity.peek(clean, boxes.map { it.toBox() })
+        } else {
+            // 訳す対象がなくても、診断の枠や一覧で監視中の判定Bは止まる。表示を隠した画像で画面の変化を確かめる。
+            val own = (overlay.occupiedRects() + listOfNotNull(button?.bounds, computeOverlay?.bounds)).map { it.toBox() }
+            validity.feed(clean, emptyList(), own, watchOutside = state.watchOutside)
         }
-        Logs.i("自動翻訳: 触れたので訳の枠の下を見た（$verdict）")
+        Logs.i("自動翻訳: 触れたので重ね表示を外して画面を見た（$verdict）")
         return (verdict as? Validity.Invalid)?.label
     }
 
