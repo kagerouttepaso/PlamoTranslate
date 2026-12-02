@@ -34,10 +34,18 @@ internal data class TextBlock(
  * 判断はすべて中核（[TextLayout.arrange]）にあり、ここは端末と中核の型を変えるだけ。[width]・[height] は画面（撮影画像）の大きさ。
  * 文字種の判定は読む側（core-ocr）の [ScriptDetector] で行い、中核へは結果だけを渡す。
  */
-internal fun groupLines(lines: List<OcrLine>, grouping: Grouping, width: Int, height: Int): List<TextBlock> =
+internal fun groupLines(
+    lines: List<OcrLine>,
+    grouping: Grouping,
+    width: Int,
+    height: Int,
+    onGroup: ((TextBlock, List<Int>) -> Unit)? = null,
+): List<TextBlock> =
     TextLayout.arrange(lines.map { it.toTextLine() }, grouping, Box(0, 0, width, height)).map { (u, room) ->
         val text = u.members.joinToString("\n") { lines[it].text }
-        TextBlock(text, u.box.toRect(), ScriptDetector.detect(text), u.vertical, u.kind, room.toRect())
+        TextBlock(text, u.box.toRect(), ScriptDetector.detect(text), u.vertical, u.kind, room.toRect()).also {
+            onGroup?.invoke(it, u.members)
+        }
     }
 
 internal fun OcrLine.toTextLine() = textLine(text, bounds)

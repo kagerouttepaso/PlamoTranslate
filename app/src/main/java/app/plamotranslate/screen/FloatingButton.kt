@@ -206,6 +206,7 @@ class FloatingButton(
     val position: Pair<Int, Int> get() = params.x to params.y
 
     fun show() = windowManager.addView(view, params)
+    internal fun bringToFront() = windowManager.raiseOverlay(view)
     fun remove() {
         themeScope.cancel()
         runCatching { windowManager.removeView(view) }

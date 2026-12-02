@@ -136,14 +136,14 @@ internal fun overlayParams(width: Int, height: Int, gravity: Int) = WindowManage
 ).apply { this.gravity = gravity }
 
 /** 撮影した画面の座標そのままに置くためのウィンドウの設定。ステータスバーや切り欠きの分ずらされないようにする。 */
-private fun absoluteParams(rect: Rect, flags: Int, type: Int = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY) = WindowManager.LayoutParams(
+internal fun absoluteParams(rect: Rect, flags: Int, type: Int = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY) = WindowManager.LayoutParams(
     rect.width(), rect.height(),
     type,
     flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
         WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
     PixelFormat.TRANSLUCENT,
 ).apply {
-    gravity = Gravity.TOP or Gravity.START
+    gravity = Gravity.TOP or Gravity.LEFT
     x = rect.left
     y = rect.top
     fitInsetsTypes = 0
@@ -174,6 +174,7 @@ class TranslationOverlay(private val context: Context, private val windowManager
     // WindowManager）。枠を出すときに置き、消すとき（撮る前・取り消し）に同じ先から外す
     private var layer: FrameLayout? = null
     private var layerHost: WindowManager? = null
+    private var debugDrawing: View? = null
     private var statusView: TextView? = null
 
     /**
@@ -193,9 +194,36 @@ class TranslationOverlay(private val context: Context, private val windowManager
     /** 訳の枠の範囲（画面の座標）。 */
     val boxBounds: List<Rect> get() = boxRects.toList()
 
-    /** 訳の枠を一時的に隠す・戻す（枠の下の画面をのぞくとき）。 */
+    /** 診断用のタブを切り替えるときや、枠の下をのぞくときに訳の枠を隠す・戻す。 */
     fun setBoxesVisible(visible: Boolean) {
         layer?.visibility = if (visible) View.VISIBLE else View.INVISIBLE
+    }
+
+    /** 「全体」の線を訳の枠と同じウィンドウに描く。Android のタッチ通過制限はウィンドウの不透明度を合算する。 */
+    internal fun setDebugDrawing(drawing: View?, bounds: Rect? = null): Boolean {
+        val frame = layer ?: return false
+        val host = layerHost ?: return false
+        val params = frame.layoutParams as WindowManager.LayoutParams
+        if (drawing == null && debugDrawing == null) return true
+        val area = Rect(boxRects.first()).apply {
+            boxRects.forEach { union(it) }
+            bounds?.let { union(it) }
+        }
+        params.x = area.left
+        params.y = area.top
+        params.width = area.width()
+        params.height = area.height()
+        host.updateViewLayout(frame, params)
+        for ((index, box) in boxes.withIndex()) {
+            box.x = (boxRects[index].left - area.left).toFloat()
+            box.y = (boxRects[index].top - area.top).toFloat()
+        }
+        debugDrawing?.let(frame::removeView)
+        if (drawing != null) frame.addView(drawing, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT,
+        ))
+        debugDrawing = drawing
+        return true
     }
 
     /** 通り抜ける操作が捨てられない、ウィンドウの不透明度の上限。 */
@@ -274,7 +302,9 @@ class TranslationOverlay(private val context: Context, private val windowManager
 
     /** 訳のウィンドウ全体とステータス表示。別の重ね表示を置くときに使う。 */
     fun windowBounds(): List<Rect> = buildList {
-        boxRects.firstOrNull()?.let { first -> add(Rect(first).apply { boxRects.forEach { union(it) } }) }
+        (layer?.layoutParams as? WindowManager.LayoutParams)?.let {
+            add(Rect(it.x, it.y, it.x + it.width, it.y + it.height))
+        }
         statusBounds()?.let(::add)
     }
 
@@ -337,15 +367,29 @@ class TranslationOverlay(private val context: Context, private val windowManager
         return true
     }
 
+    internal fun bringStatusToFront() {
+        statusView?.let { windowManager.raiseOverlay(it) }
+    }
+
     /** 訳の枠とステータス表示を消し、枠のウィンドウも外す。 */
     fun clear() {
         // 外せなかったウィンドウは画面に残るので、記録する（2026-11-12、消したはずの訳の枠が撮影に写ったことがあった）
         layer?.let { v -> runCatching { layerHost?.removeView(v) }.onFailure { Logs.w("画面翻訳: 訳の枠のウィンドウを外せませんでした", it) } }
         layer = null
         layerHost = null
+        debugDrawing = null
         boxes.clear()
         boxRects.clear()
         statusView?.let { runCatching { windowManager.removeView(it) } }
         statusView = null
     }
+}
+
+/** 見た目や位置を保ったまま、同じ種類のウィンドウのいちばん手前に置く。 */
+internal fun WindowManager.raiseOverlay(view: View) {
+    val params = view.layoutParams
+    runCatching {
+        removeViewImmediate(view)
+        addView(view, params)
+    }.onFailure { Logs.w("画面翻訳: 操作ボタンを手前に置けませんでした", it) }
 }

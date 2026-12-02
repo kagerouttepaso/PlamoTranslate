@@ -205,10 +205,14 @@ class ScreenTranslateService : Service() {
         computeOverlay?.place(overlay?.windowBounds().orEmpty() + listOfNotNull(button?.bounds), hiding || state.menuOpen)
     }
 
-    private fun ensureDebugOverlay(): ScreenDebugOverlay =
-        debugOverlay ?: ScreenDebugOverlay(this, getSystemService(WindowManager::class.java)).also {
-            debugOverlay = it
-        }
+    private fun showDebugOverlay(data: ScreenDebugData) {
+        val translation = overlay ?: return
+        val diagnostics = debugOverlay ?: ScreenDebugOverlay(this, getSystemService(WindowManager::class.java), translation) {
+            button?.bringToFront()
+            translation.bringStatusToFront()
+        }.also { debugOverlay = it }
+        diagnostics.show(data)
+    }
 
     private fun perform(effect: Effect) {
         when (effect) {
@@ -218,7 +222,7 @@ class ScreenTranslateService : Service() {
             is Effect.NothingToTranslate -> workOf(effect.session)?.let { w ->
                 w.page?.let { page ->
                     overlay?.showStatus(page.error ?: "訳す文字が見つかりませんでした（文字認識 ${page.ocrMillis}ms）")
-                    page.debug?.let { ensureDebugOverlay().show(it) }
+                    page.debug?.let(::showDebugOverlay)
                     val outcome = if (page.error == null) "、訳す文字なし" else "、文字認識に失敗"
                     logTiming(w, translateMillis = 0, outcome = outcome)
                 }
@@ -243,8 +247,8 @@ class ScreenTranslateService : Service() {
             }
             is Effect.Peek -> peek(effect.session)
             is Effect.ShowBoxes -> {
-                overlay?.setBoxesVisible(true)
                 debugOverlay?.setVisible(true)
+                overlay?.setBoxesVisible(debugOverlay?.showsTranslation ?: true)
             }
             is Effect.Cancel -> {
                 Logs.i("画面翻訳: ${effect.reason}ので${if (effect.working) "取り消した" else "表示を消した"}")
@@ -401,7 +405,7 @@ class ScreenTranslateService : Service() {
         }
         overlay?.show(targets.map { it.slot }, "${targets.size}件を翻訳中…")
         if (work !== w) return
-        w.page?.debug?.let { ensureDebugOverlay().show(it) }
+        w.page?.debug?.let(::showDebugOverlay)
         val source = frame.choice.source
         scope.launch(w.job) {
             if (EngineHolder.awaitSettled(this@ScreenTranslateService) !is ModelState.Ready) {
@@ -419,9 +423,9 @@ class ScreenTranslateService : Service() {
                 // 閉じた後もチャンネルに溜まっていた更新は届くので、閉じたら（訳し終えた・失敗した）読むのをやめる
                 stream.updates.takeWhile { !run.closed }.collect { u ->
                     when (u) {
-                        is SegmentUpdate.Partial -> overlay?.setTranslation(u.id.toInt(), u.text)
+                        is SegmentUpdate.Partial -> showTranslation(u.id.toInt(), u.text)
                         is SegmentUpdate.Final -> {
-                            overlay?.setTranslation(u.id.toInt(), u.text)
+                            showTranslation(u.id.toInt(), u.text)
                             // 最後の確定で状態遷移が Finished を返し、その場で記録する（finished）。それより前にキャッシュのヒット数を渡す
                             run.stats = stream.stats
                             dispatch(SessionEvent.SegmentDone(session))
@@ -433,6 +437,11 @@ class ScreenTranslateService : Service() {
                 run.close()
             }
         }
+    }
+
+    private fun showTranslation(index: Int, text: String) {
+        overlay?.setTranslation(index, text)
+        debugOverlay?.setTranslation(index, text)
     }
 
     /** 全部の訳が確定した：上部に件数と時間を出し、記録する。 */

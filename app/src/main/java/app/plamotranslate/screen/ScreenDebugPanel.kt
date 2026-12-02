@@ -4,80 +4,158 @@ import android.content.Context
 import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.Typeface
+import android.view.MotionEvent
+import android.view.View
 import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import app.plamotranslate.ocr.OcrCandidateOutcome
+import app.plamotranslate.ocr.OcrCandidateTrace
 import app.plamotranslate.overlay.dp
+import app.plamotranslate.overlay.joinedText
 import java.util.Locale
 
 /** 一覧は切替バーの中に置き、バーと同じタイミングで撮影から外す。 */
 internal fun screenDebugPanel(context: Context, windowManager: WindowManager, debug: ScreenDebugData): ScrollView {
-    val rows = LinearLayout(context).apply {
-        orientation = LinearLayout.VERTICAL
+    val rows = DebugRows(context).apply {
+        heading("翻訳単位（${debug.units.size}件）")
+        for ((index, unit) in debug.units.withIndex()) {
+            heading(unit.title(index))
+            detail("${unit.drawnSize()}\n${unit.block.text}")
+        }
+        val filtered = debug.candidates.filter { it.outcome is OcrCandidateOutcome.Filtered }
+        heading("OCRで除外した候補（${filtered.size}件）")
+        debug.detSize?.let { detail("検出器の入力 $it px") }
+        filtered.forEach { detail(it.description()) }
+    }
+    return debugScroll(context, windowManager, rows, heightDivisor = 2)
+}
+
+internal class ScreenDebugCard(
+    context: Context,
+    windowManager: WindowManager,
+    debug: ScreenDebugData,
+    selection: DebugSelection,
+) {
+    private val rows = DebugRows(context)
+    private val selectionUnit = (selection as? DebugSelection.UnitAt)?.let { debug.units[it.index] }
+    val segmentIndex: Int? get() = selectionUnit?.segmentIndex
+    private var translationView: TextView? = null
+
+    init {
+        when (selection) {
+            is DebugSelection.UnitAt -> {
+                val unit = debug.units[selection.index]
+                rows.heading("OCR候補")
+                for ((number, lineIndex) in unit.lineIndices.withIndex()) {
+                    rows.heading("${number + 1}行目  ${debug.lines[lineIndex].text}")
+                    debug.candidates.forEachIndexed { index, candidate ->
+                        if (debug.candidateLines[index] == lineIndex) rows.detail(candidate.description())
+                    }
+                }
+                rows.heading(unit.title(selection.index))
+                rows.detail("結合原文  ${unit.block.joinedText()}")
+                if (unit.segmentIndex != null) translationView = rows.detail("")
+                rows.heading("描画枠")
+                rows.detail("${unit.drawnSize()}\n占めてよい範囲  ${unit.block.room?.let { "${it.sizeText()} px" } ?: "—"}")
+            }
+            is DebugSelection.CandidateAt -> {
+                val selected = debug.candidates[selection.index]
+                rows.heading("OCR候補")
+                rows.detail(selected.description())
+                debug.candidates.forEachIndexed { index, candidate ->
+                    if (index != selection.index && debug.candidateLines[index] == null &&
+                        bestDebugMatch(selected.bounds, listOf(candidate.bounds)) != null
+                    ) rows.detail(candidate.description())
+                }
+                rows.heading("翻訳単位・描画枠なし")
+                rows.detail("候補の範囲  ${selected.bounds.sizeText()} px")
+            }
+        }
+    }
+
+    val view = debugScroll(context, windowManager, rows, heightDivisor = 3)
+
+    fun setTranslation(text: String?) {
+        translationView?.text = "訳文  ${text?.takeIf { it.isNotBlank() } ?: "—"}"
+    }
+}
+
+private class DebugRows(context: Context) : LinearLayout(context) {
+    init {
+        orientation = VERTICAL
         setPadding(context.dp(4), context.dp(4), context.dp(8), 0)
     }
-    fun heading(text: String) {
-        rows.addView(TextView(context).apply {
-            this.text = text
-            textSize = 13f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            setPadding(0, context.dp(8), 0, context.dp(2))
-        })
-    }
-    fun detail(text: String) {
-        rows.addView(TextView(context).apply {
-            this.text = text
-            textSize = 13f
-            setTextColor(Color.rgb(225, 232, 242))
-            setPadding(0, 0, 0, context.dp(6))
-        })
-    }
 
-    heading("翻訳単位（${debug.units.size}件）")
-    for ((index, unit) in debug.units.withIndex()) {
-        val status = unit.skipReason?.let { "除外 $it" } ?: "訳す"
-        heading("#${index + 1}  $status  ·  ${unit.direction}")
-        val original = unit.block.bounds.sizeText()
-        val drawn = unit.drawnRect?.let { "${it.sizeText()} px  (${unit.drawScale(it)})" } ?: "描画なし"
-        detail("$original px → $drawn\n${unit.block.text}")
-    }
+    fun heading(text: String) = addView(TextView(context).apply {
+        this.text = text
+        textSize = 13f
+        setTypeface(typeface, Typeface.BOLD)
+        setTextColor(Color.WHITE)
+        setPadding(0, context.dp(6), 0, context.dp(2))
+    })
 
-    val filtered = debug.candidates.filter { it.outcome is OcrCandidateOutcome.Filtered }
-    heading("OCRで除外した候補（${filtered.size}件）")
-    debug.detSize?.let { detail("検出器の入力 $it px") }
-    for (candidate in filtered) {
-        val rejection = candidate.outcome as OcrCandidateOutcome.Filtered
-        val confidence = candidate.confidence?.toString() ?: "—"
-        heading("${candidate.sourceLabel}  ·  確信度 $confidence  ·  ${rejection.reason}")
-        detail(candidate.text.ifBlank { "（空）" })
+    fun detail(text: String): TextView = TextView(context).apply {
+        this.text = text
+        textSize = 13f
+        setTextColor(Color.rgb(225, 232, 242))
+        setPadding(0, 0, 0, context.dp(5))
+        this@DebugRows.addView(this)
     }
+}
 
-    return object : ScrollView(context) {
+private fun debugScroll(context: Context, windowManager: WindowManager, rows: View, heightDivisor: Int) =
+    object : ScrollView(context) {
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-            val limit = windowManager.currentWindowMetrics.bounds.height() / 2
+            val limit = windowManager.currentWindowMetrics.bounds.height() / heightDivisor
             val height = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED) limit
                 else minOf(limit, MeasureSpec.getSize(heightMeasureSpec))
             super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(height, MeasureSpec.AT_MOST))
+        }
+
+        override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+            OwnTouch.mark()
+            super.dispatchTouchEvent(ev)
+            return true
+        }
+
+        override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+            if (event.actionMasked == MotionEvent.ACTION_SCROLL) OwnTouch.mark()
+            return super.dispatchGenericMotionEvent(event)
         }
     }.apply {
         addView(rows)
         isVerticalScrollBarEnabled = true
     }
+
+private fun OcrCandidateTrace.description(): String {
+    val decision = when (val result = outcome) {
+        OcrCandidateOutcome.Accepted -> "採用"
+        OcrCandidateOutcome.NotSelected -> "別の候補を採用"
+        is OcrCandidateOutcome.Filtered -> "除外 ${result.reason}"
+    }
+    val score = confidence?.let { String.format(Locale.ROOT, "%.2f", it) } ?: "—"
+    return "$sourceLabel  ·  確信度 $score  ·  $decision\n${text.ifBlank { "（空）" }}"
 }
 
-internal val ScreenDebugUnit.direction: String get() = if (block.vertical) "縦" else "横"
+private fun ScreenDebugUnit.title(index: Int): String {
+    val status = skipReason?.let { "除外 $it" } ?: "訳す"
+    val direction = if (block.vertical) "縦" else "横"
+    return "#${index + 1}  $status  ·  $direction"
+}
 
-internal fun ScreenDebugUnit.drawScale(drawn: Rect): String {
+private fun ScreenDebugUnit.drawnSize(): String {
+    val drawn = drawnRect?.let { "${it.sizeText()} px  (${drawScale(it)})" } ?: "描画なし"
+    return "${block.bounds.sizeText()} px → $drawn"
+}
+
+private fun ScreenDebugUnit.drawScale(drawn: Rect): String {
     val original = block.bounds
     val originalArea = (original.width().toDouble() * original.height()).coerceAtLeast(1.0)
     val drawnArea = drawn.width().toDouble() * drawn.height()
     val kind = if (expanded) "広" else "原"
     return String.format(Locale.ROOT, "%.1fx%s", drawnArea / originalArea, kind)
 }
-
-internal fun formatConfidence(value: Float): String = String.format(Locale.ROOT, "%.2f", value).removePrefix("0")
 
 private fun Rect.sizeText(): String = "${width()}×${height()}"
