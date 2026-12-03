@@ -17,7 +17,24 @@ object ScriptDetector {
         }
     }
 
-    fun hasHan(text: String) = text.any { it in '一'..'鿿' || it in '㐀'..'䶿' }
+    fun hasHan(text: String): Boolean {
+        var index = 0
+        while (index < text.length) {
+            val cp = text.codePointAt(index)
+            if (isHanLetter(cp)) return true
+            index += Character.charCount(cp)
+        }
+        return false
+    }
+
+    internal fun isHanLetter(cp: Int): Boolean =
+        cp >= 0 && Character.isLetter(cp) && UnicodeScript.of(cp) == UnicodeScript.HAN
+
+    internal fun singleCodePoint(text: String): Int? {
+        if (text.isEmpty()) return null
+        val cp = text.codePointAt(0)
+        return cp.takeIf { Character.charCount(it) == text.length }
+    }
 
     fun hasLatin(text: String) = text.any { it in 'A'..'Z' || it in 'a'..'z' }
 

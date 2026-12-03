@@ -27,7 +27,7 @@ internal class MlKitReader(
     override val sources = setOf(source)
     override val heavy = false
 
-    override suspend fun read(bitmap: Bitmap, wanted: Set<Source>): LineReading {
+    override suspend fun read(bitmap: Bitmap, wanted: Set<Source>, language: OcrLanguage, trace: Boolean): LineReading {
         if (source !in wanted) return LineReading(emptyMap())
         val text = withContext(NonCancellable) { recognizer.process(InputImage.fromBitmap(bitmap, 0)).await() }
         currentCoroutineContext().ensureActive()

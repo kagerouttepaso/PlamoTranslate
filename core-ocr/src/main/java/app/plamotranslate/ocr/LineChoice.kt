@@ -59,7 +59,7 @@ internal object LineChoice {
             when (script) {
                 Script.KANA -> r.text.codePoints().filter(ScriptDetector::isKanaLetter).count().toInt()
                 Script.HANGUL -> r.text.count { ScriptDetector.hasHangul(it.toString()) }
-                Script.HAN -> r.text.count { ScriptDetector.hasHan(it.toString()) }
+                Script.HAN -> r.text.codePoints().filter(ScriptDetector::isHanLetter).count().toInt()
                 Script.LATIN -> r.text.count { it in 'A'..'Z' || it in 'a'..'z' }
                 Script.OTHER -> 0
             }

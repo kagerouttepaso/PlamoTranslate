@@ -144,7 +144,8 @@ private fun OcrCandidateTrace.description(): String {
         is OcrCandidateOutcome.Filtered -> "除外 ${result.reason}"
     }
     val score = confidence?.let { String.format(Locale.ROOT, "%.2f", it) } ?: "—"
-    return "$sourceLabel  ·  確信度 $score  ·  $decision\n${text.ifBlank { "（空）" }}"
+    val correction = correctedText?.let { "\n補正後  $it" }.orEmpty()
+    return "$sourceLabel  ·  確信度 $score  ·  $decision\n${text.ifBlank { "（空）" }}$correction"
 }
 
 private fun ScreenDebugUnit.title(index: Int): String {

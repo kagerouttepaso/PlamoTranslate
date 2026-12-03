@@ -20,35 +20,34 @@ internal class PaddleReader(
     override val sources: Set<Source> = recognizers.keys
     override val heavy = true
 
-    override suspend fun read(bitmap: Bitmap, wanted: Set<Source>): LineReading =
-        read(bitmap, wanted, onInputSize = null)
-
-    override suspend fun readForTrace(bitmap: Bitmap, wanted: Set<Source>): LineReading {
-        var detSize: String? = null
-        val reading = read(bitmap, wanted) { w, h -> detSize = "${w}x${h}" }
-        return LineReading(reading.lines, reading.glyphs, detSize)
-    }
-
-    private suspend fun read(
+    override suspend fun read(
         bitmap: Bitmap,
         wanted: Set<Source>,
-        onInputSize: ((Int, Int) -> Unit)?,
+        language: OcrLanguage,
+        trace: Boolean,
     ): LineReading = withContext(Dispatchers.Default) {
         val use = recognizers.filterKeys { it in wanted }
         if (use.isEmpty()) return@withContext LineReading(emptyMap())
+        var detSize: String? = null
+        val onInputSize: ((Int, Int) -> Unit)? = if (trace) {
+            { w, h -> detSize = "${w}x${h}" }
+        } else null
         val boxes = detector.detect(bitmap, onInputSize)
         val lines = use.keys.associateWith { mutableListOf<Candidate>() }
         for (box in boxes) {
             for ((source, recognizer) in use) {
                 coroutineContext.ensureActive()
-                val recognized = recognizer.recognize(bitmap, box)
-                if (recognized == null && onInputSize == null) continue
+                val collectHanAlternatives = ChineseOcrText.applies(language, source)
+                val recognized = recognizer.recognize(bitmap, box, collectHanAlternatives)
+                if (recognized == null && !trace) continue
                 // 診断では認識器ごとの候補を Rect の参照で区別する。
-                val bounds = if (onInputSize != null) Rect(box) else box
-                lines.getValue(source) += Candidate(recognized?.first.orEmpty(), bounds, source, recognized?.second)
+                val bounds = if (trace) Rect(box) else box
+                lines.getValue(source) += Candidate(
+                    recognized?.text.orEmpty(), bounds, source, recognized?.confidence, recognized?.hanAlternatives,
+                )
             }
         }
-        LineReading(lines)
+        LineReading(lines, detSize = detSize)
     }
 
     override fun close() {

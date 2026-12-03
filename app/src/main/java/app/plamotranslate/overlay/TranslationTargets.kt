@@ -55,7 +55,7 @@ internal fun chooseTargets(blocks: List<TextBlock>, statusBarHeight: Int, target
 internal fun TextBlock.skipReason(statusBarHeight: Int, target: Language): String? {
     if (bounds.top < statusBarHeight) return "ステータスバー上"
     if (script == Script.OTHER) return "記号・数字"
-    val letters = text.count { it.isLetter() }
+    val letters = text.codePoints().filter(Character::isLetter).count()
     val minLetters = if (script == Script.HAN || script == Script.HANGUL) 1 else 2
     if (letters < minLetters) return "文字数不足"
     return when (script) {

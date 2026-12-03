@@ -13,6 +13,7 @@ data class OcrCandidateTrace(
     val confidence: Float?,
     val outcome: OcrCandidateOutcome,
     val selectedLineIndex: Int? = null,
+    val correctedText: String? = null,
 )
 
 sealed interface OcrCandidateOutcome {
@@ -73,6 +74,7 @@ internal class OcrPassTrace(private val paddleKoMinConfidence: Float) {
                         source, candidate.text, candidate.confidence, selectedLine != null, paddleKoMinConfidence,
                     ),
                     selectedLineIndex = selectedLine,
+                    correctedText = selectedLine?.let { finalLines[it].text }?.takeIf { it != candidate.text },
                 ))
             }
         }

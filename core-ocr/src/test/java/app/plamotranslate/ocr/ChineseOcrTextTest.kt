@@ -83,5 +83,63 @@ class ChineseOcrTextTest {
         assertEquals(mlKit, restore("オ沒有"))
     }
 
+    @Test
+    fun 中国語の読みとCTC候補がそろった仮名を漢字に戻す() {
+        assertEquals("才才沒有", restoreWithEvidence("オオ沒有", "才才沒有", 0 to '才', 1 to '才'))
+        assertEquals("才…不", restoreWithEvidence("オ…ネ", "才不", 0 to '才', 2 to '不'))
+        assertEquals("才…不—", restoreWithEvidence("オ︙ネー", "才不", 0 to '才', 2 to '不'))
+        val rareHan = ChineseOcrText.restore(
+            "オ", OcrLanguage.CHINESE, Source.PADDLE_ZH_JA, listOf("𠮷"), mapOf(0 to listOf(0x20BB7)),
+        )
+        assertEquals("𠮷", rareHan)
+        assertEquals(Script.HAN, ScriptDetector.detect(rareHan))
+    }
+
+    @Test
+    fun 重なる候補に部分読みがあっても行全体が合う読みを使う() {
+        assertEquals(
+            "才才沒有",
+            ChineseOcrText.restore(
+                "オオ沒有", OcrLanguage.CHINESE, Source.PADDLE_ZH_JA,
+                listOf("才沒有", "才才沒有"), mapOf(0 to listOf('才'.code), 1 to listOf('才'.code)),
+            ),
+        )
+    }
+
+    @Test
+    fun 中国語行の裏付けがない日本語はそのまま残る() {
+        val title = restoreWithEvidence("春を追う.zip", null, 1 to '春', 3 to '追')
+        val sound = restoreWithEvidence("ガタッ", null, 0 to '娘', 1 to '夕')
+        assertEquals("春を追う.zip", title)
+        assertEquals("ガタッ", sound)
+        assertEquals(Script.KANA, ScriptDetector.detect(title))
+        assertEquals(Script.KANA, ScriptDetector.detect(sound))
+    }
+
+    @Test
+    fun 文字数や既存の漢字が合わない行と候補が足りない行は置き換えない() {
+        assertEquals("オオ沒有", restoreWithEvidence("オオ沒有", "才沒有", 0 to '才', 1 to '才'))
+        assertEquals("オ不是", restoreWithEvidence("オ不是", "才不是的", 0 to '才'))
+        assertEquals("オ不是", restoreWithEvidence("オ不是", "才也行", 0 to '才'))
+        assertEquals("オ…ネ", restoreWithEvidence("オ…ネ", "才不", 0 to '才', 2 to '木'))
+        assertEquals("オ不是—", restoreWithEvidence("オ不是ー", "才不是", 0 to '木'))
+        assertEquals("才不是—", restoreWithEvidence("オ不是ー", null, 0 to '木'))
+    }
+
+    @Test
+    fun 自動と日本語とMLKitの行には照合を適用しない() {
+        val alternatives = mapOf(0 to listOf('才'.code), 2 to listOf('不'.code))
+        for (language in listOf(OcrLanguage.AUTO, OcrLanguage.JAPANESE)) {
+            assertEquals("オ…ネ", ChineseOcrText.restore("オ…ネ", language, Source.PADDLE_ZH_JA, listOf("才不"), alternatives))
+        }
+        assertEquals("オ…ネ", ChineseOcrText.restore("オ…ネ", OcrLanguage.CHINESE, Source.MLKIT_ZH, listOf("才不"), alternatives))
+    }
+
+    private fun restoreWithEvidence(text: String, mlKit: String?, vararg alternatives: Pair<Int, Char>): String =
+        ChineseOcrText.restore(
+            text, OcrLanguage.CHINESE, Source.PADDLE_ZH_JA, listOfNotNull(mlKit),
+            alternatives.associate { (offset, han) -> offset to listOf(han.code) },
+        )
+
     private fun restore(text: String) = ChineseOcrText.restore(text, OcrLanguage.CHINESE, Source.PADDLE_ZH_JA)
 }

@@ -131,9 +131,7 @@ class MultiScriptOcr(private val paddleDir: File? = null, private val compute: O
     ): List<OcrLine> = coroutineScope {
         val readings = readers.value.filter { r -> r.sources.any { it in use } && !(light && r.heavy) }
             .map { reader ->
-                async(dispatcher) {
-                    if (trace != null) reader.readForTrace(bitmap, use) else reader.read(bitmap, use)
-                }
+                async(dispatcher) { reader.read(bitmap, use, language, trace != null) }
             }
             .awaitAll()
         val combined = readings.fold(mapOf<Source, List<Candidate>>()) { acc, r -> acc + r.lines }

@@ -5,12 +5,14 @@ import android.graphics.Rect
 /**
  * 1つの認識器が返した1行（縦書きなら1列）。[bounds] は撮影画像の座標。
  * [source] と [confidence] は認識器から来た行だけが持つ（束ね直すときの行は持たない）。
+ * [hanAlternatives] は仮名を読んだ位置（UTF-16 のオフセット）ごとの、CTC 上位の漢字。
  */
 internal data class Candidate(
     val text: String,
     val bounds: Rect,
     val source: Source? = null,
     val confidence: Float? = null,
+    val hanAlternatives: Map<Int, List<Int>>? = null,
 )
 
 /**
@@ -25,7 +27,7 @@ internal data class Candidate(
  * 段落ごとに選ぶと、日本語の解説に韓国語の引用が混ざった段落で、片方の言語が崩れた文字列になった
  * （2026-11-05実機）。そのため行ごとに選ぶ。
  *
- * 認識器の能力は [Source]、採る方針（確信度の下限・優先順）は [ChoicePolicy] が持ち、ここでは認識器の名前で分岐しない。
+ * 認識器の能力は [Source]、採る方針（確信度の下限・優先順）は [ChoicePolicy] が持つ。
  */
 internal object BlockMerger {
     /** 同じ位置の行を、認識器ごとに読んだ版。 */
@@ -91,11 +93,23 @@ internal object BlockMerger {
         return groups.map { it.pick() }
             .filter { it.text.isNotBlank() }
             .map {
-                val text = ChineseOcrText.restore(it.text, language, it.source)
+                val text = restoreText(it, language, lines[Source.MLKIT_ZH].orEmpty())
                 OcrLine(text, it.bounds, ScriptDetector.detect(text))
             }
             // 行は上から並べるだけ。単位の読み順は、まとめた後に中核（ReadingOrder）が決める
             .sortedWith(compareBy({ it.bounds.top }, { it.bounds.left }))
+    }
+
+    private fun restoreText(row: Candidate, language: OcrLanguage, mlKitRows: List<Candidate>): String {
+        if (!ChineseOcrText.applies(language, row.source)) return row.text
+        // 重なりで除外した候補も参照し、採った行の枠と読み順を使う。
+        val sameLineReadings = if (mlKitRows.isNotEmpty() && ScriptDetector.hasKana(row.text)) {
+            mlKitRows.mapNotNull { other ->
+                val iou = Geometry.iou(row.bounds, other.bounds)
+                if (iou >= Geometry.SAME_LINE_IOU && ScriptDetector.hasHan(other.text)) other.text to iou else null
+            }.sortedByDescending { it.second }.map { it.first }
+        } else emptyList()
+        return ChineseOcrText.restore(row.text, language, row.source, sameLineReadings, row.hanAlternatives)
     }
 
     private fun Candidate.reading(source: Source) = Reading(source, text, confidence)

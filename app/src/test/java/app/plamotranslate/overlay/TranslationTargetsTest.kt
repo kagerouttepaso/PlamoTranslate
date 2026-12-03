@@ -40,10 +40,10 @@ class TranslationTargetsTest {
 
     @Test
     fun restoredHanReadingCanBeTranslatedIntoJapanese() {
-        val raw = "オ不是"
-        val restored = "才不是"
-        assertEquals("日本語", block(raw, ScriptDetector.detect(raw)).skipReason(0, Language.JA))
-        assertNull(block(restored, ScriptDetector.detect(restored)).skipReason(0, Language.JA))
+        assertEquals("日本語", block("オ不是", ScriptDetector.detect("オ不是")).skipReason(0, Language.JA))
+        for (restored in listOf("才不是", "𠮷")) {
+            assertNull(restored, block(restored, ScriptDetector.detect(restored)).skipReason(0, Language.JA))
+        }
     }
 
     @Test

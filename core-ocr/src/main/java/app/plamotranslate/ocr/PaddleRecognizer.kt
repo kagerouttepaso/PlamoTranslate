@@ -24,7 +24,7 @@ internal class PaddleRecognizer private constructor(
 ) : AutoCloseable {
 
     /** [box] の範囲を読む。読めなければ null。 */
-    fun recognize(bitmap: Bitmap, box: Rect): Pair<String, Float>? {
+    fun recognize(bitmap: Bitmap, box: Rect, collectHanAlternatives: Boolean): PaddleReading? {
         var crop = Bitmap.createBitmap(bitmap, box.left, box.top, box.width(), box.height())
         if (crop.height >= crop.width * 1.5f) {
             // 縦書きの行は90度左に回して横書きとして読む
@@ -37,35 +37,14 @@ internal class PaddleRecognizer private constructor(
         crop.recycle()
         val input = PaddleTensors.of(env, resized, MEAN, STD)
         resized.recycle()
-        val (text, confidence) = session.run(mapOf(session.inputNames.first() to input)).use { out ->
-            val tensor = out[0] as OnnxTensor
-            val shape = tensor.info.shape   // [1, T, V]
-            val steps = shape[1].toInt()
-            val classes = shape[2].toInt()
-            val logits = tensor.floatBuffer
-            val sb = StringBuilder()
-            var probSum = 0f
-            var count = 0
-            var prev = -1
-            for (t in 0 until steps) {
-                var best = 0
-                var bestValue = Float.NEGATIVE_INFINITY
-                for (v in 0 until classes) {
-                    val value = logits.get(t * classes + v)
-                    if (value > bestValue) { bestValue = value; best = v }
-                }
-                if (best != prev && best != 0 && best < vocab.size) {
-                    sb.append(vocab[best])
-                    probSum += bestValue
-                    count++
-                }
-                prev = best
+        val reading = input.use {
+            session.run(mapOf(session.inputNames.first() to input)).use { out ->
+                val tensor = out[0] as OnnxTensor
+                val shape = tensor.info.shape   // [1, T, V]
+                PaddleCtc.decode(tensor.floatBuffer, shape[1].toInt(), shape[2].toInt(), vocab, collectHanAlternatives)
             }
-            sb.toString() to (if (count > 0) probSum / count else 0f)
         }
-        input.close()
-        if (text.isBlank()) return null
-        return text to confidence
+        return reading.takeUnless { it.text.isBlank() }
     }
 
     override fun close() = session.close()

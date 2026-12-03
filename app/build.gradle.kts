@@ -29,8 +29,8 @@ android {
         applicationId = "app.plamotranslate"
         minSdk = 33  // 性能ヒント（APerformanceHint）がAPI 33から
         targetSdk = 36
-        versionCode = 49
-        versionName = "0.14.4"
+        versionCode = 50
+        versionName = "0.14.5"
         ndk {
             abiFilters += "arm64-v8a"
         }
