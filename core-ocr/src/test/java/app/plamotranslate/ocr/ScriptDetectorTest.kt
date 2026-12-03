@@ -12,4 +12,20 @@ class ScriptDetectorTest {
         assertEquals(Script.LATIN, ScriptDetector.detect("Sign in"))
         assertEquals(Script.OTHER, ScriptDetector.detect("12:34"))
     }
+
+    @Test
+    fun 長音符や中黒を仮名に数えない() {
+        assertEquals(Script.HAN, ScriptDetector.detect("那麼醫生ー"))
+        assertEquals(Script.HAN, ScriptDetector.detect("明白了ー"))
+        assertEquals(Script.HAN, ScriptDetector.detect("約翰・史密斯"))
+        assertEquals(Script.LATIN, ScriptDetector.detect("A・B"))
+        assertEquals(Script.OTHER, ScriptDetector.detect("ーｰ・･゛゜〜\u3099\u309Aﾞﾟゝゞヽヾ"))
+    }
+
+    @Test
+    fun ひらがなとカタカナの文字を仮名に数える() {
+        for (text in listOf("ひらがな", "コーヒー", "ｱｲｳ", "ｶﾞ", "𛀀")) {
+            assertEquals(text, Script.KANA, ScriptDetector.detect(text))
+        }
+    }
 }

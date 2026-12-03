@@ -38,11 +38,43 @@ class ChineseOcrTextTest {
 
     @Test
     fun onlyExplicitChineseAndPaddleMangaAreCorrected() {
-        val raw = "オ不是"
+        val raw = "オ不是ー，約翰・史密斯︙"
         for (language in OcrLanguage.entries.filter { it != OcrLanguage.CHINESE }) {
             assertEquals(raw, ChineseOcrText.restore(raw, language, Source.PADDLE_ZH_JA))
         }
         assertEquals(raw, ChineseOcrText.restore(raw, OcrLanguage.CHINESE, Source.MLKIT_ZH))
+    }
+
+    @Test
+    fun 漢字に隣接する長音符を破折号に戻す() {
+        val pairs = mapOf(
+            "那麼醫生ー" to "那麼醫生—",
+            "明白了ーー" to "明白了——",
+            "ｰ漢字" to "—漢字",
+            "等等ーｰ，先別走" to "等等——，先別走",
+            "我ー你" to "我—你",
+        )
+        for ((raw, expected) in pairs) {
+            val restored = restore(raw)
+            assertEquals(raw, expected, restored)
+            assertEquals(raw, Script.HAN, ScriptDetector.detect(restored))
+        }
+    }
+
+    @Test
+    fun 仮名に続く長音符や漢字の隣にない長音符は残す() {
+        for (text in listOf("コーヒー店", "前ーーコーヒー", "漢あーー漢", "漢ｺｰﾋｰ店",
+            "カ\u3099ー店", "ｶﾞｰ店", "ー", "AｰB", "漢 ー",
+        )) {
+            assertEquals(text, text, restore(text))
+        }
+    }
+
+    @Test
+    fun 漢字どうしの中黒と縦書きの約物を戻す() {
+        assertEquals("約翰·史密斯、瑪麗·史密斯", restore("約翰・史密斯、瑪麗･史密斯"))
+        assertEquals("「約翰」…—", restore("「約翰」︙︱"))
+        assertEquals("A・B 漢･カ 漢・ ・漢", restore("A・B 漢･カ 漢・ ・漢"))
     }
 
     @Test

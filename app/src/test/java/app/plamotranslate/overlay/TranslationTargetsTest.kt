@@ -45,4 +45,11 @@ class TranslationTargetsTest {
         assertEquals("日本語", block(raw, ScriptDetector.detect(raw)).skipReason(0, Language.JA))
         assertNull(block(restored, ScriptDetector.detect(restored)).skipReason(0, Language.JA))
     }
+
+    @Test
+    fun 長音符や中黒があっても中国語の吹き出しを訳す() {
+        for (text in listOf("那麼醫生ー", "明白了ーー", "約翰・史密斯")) {
+            assertNull(text, block(text, ScriptDetector.detect(text)).skipReason(0, Language.JA))
+        }
+    }
 }

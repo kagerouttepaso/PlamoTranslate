@@ -55,15 +55,15 @@ internal object LineChoice {
 
     /** 得意な文字種が [script] の認識器が、その文字種の字をいくつ読めたか（認識器が複数なら多い方）。 */
     private fun count(readings: List<Reading>, script: Script): Int =
-        readings.filter { it.source.specialty == script }.maxOfOrNull { r -> r.text.count { matches(script, it) } } ?: 0
-
-    private fun matches(script: Script, c: Char): Boolean = when (script) {
-        Script.KANA -> ScriptDetector.hasKana(c.toString())
-        Script.HANGUL -> ScriptDetector.hasHangul(c.toString())
-        Script.HAN -> ScriptDetector.hasHan(c.toString())
-        Script.LATIN -> c in 'A'..'Z' || c in 'a'..'z'
-        Script.OTHER -> false
-    }
+        readings.filter { it.source.specialty == script }.maxOfOrNull { r ->
+            when (script) {
+                Script.KANA -> r.text.codePoints().filter(ScriptDetector::isKanaLetter).count().toInt()
+                Script.HANGUL -> r.text.count { ScriptDetector.hasHangul(it.toString()) }
+                Script.HAN -> r.text.count { ScriptDetector.hasHan(it.toString()) }
+                Script.LATIN -> r.text.count { it in 'A'..'Z' || it in 'a'..'z' }
+                Script.OTHER -> 0
+            }
+        } ?: 0
 
     private fun ok(r: Reading) = !TextQuality.looksGarbled(r.text)
     private fun compact(text: String) = text.filterNot { it.isWhitespace() }

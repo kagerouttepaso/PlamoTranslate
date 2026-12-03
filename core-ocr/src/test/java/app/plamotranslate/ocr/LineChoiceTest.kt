@@ -32,6 +32,11 @@ class LineChoiceTest {
     }
 
     @Test
+    fun 日本語の認識器が長音符だけを足したときは中国語の読みを採る() {
+        assertEquals(Source.MLKIT_ZH, choose(Source.MLKIT_ZH to "明白了", Source.MLKIT_JA to "明白了ーー"))
+    }
+
+    @Test
     fun ハングルが漢字より多ければ韓国語() {
         assertEquals(Source.MLKIT_KO, choose(Source.MLKIT_ZH to "上", Source.MLKIT_JA to "上", Source.MLKIT_KO to "상점에 가자"))
     }
