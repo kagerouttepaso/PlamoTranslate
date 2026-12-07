@@ -133,6 +133,7 @@ class ConversationReplayTest {
         val profile = SegmentationProfile.CONVERSATION
         val recognizer: SpeechRecognizer = when (model) {
             SpeechModel.SENSE_VOICE -> SenseVoiceRecognizer.load(asr!!, 4)
+            SpeechModel.COHERE_NANO -> error("Cohere は Android 実機の WAV リプレイで検証してください")
             SpeechModel.QWEN3_ASR -> run {
                 val directory = System.getenv("MOCKINGWORD_ASR_FIXTURES") ?: File(asr, File(SharedModelCatalog.qwenWeights.path).parentFile!!.name).path
                 val native = requireNotNull(System.getenv("MOCKINGWORD_ASR_NATIVE"))

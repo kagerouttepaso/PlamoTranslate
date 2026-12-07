@@ -69,6 +69,8 @@ enum class ModelBundle(
     /** Qwen3-ASR と、その前に置く言語の識別（ECAPA-TDNN）。 */
     QWEN3_ASR("音声認識", "Qwen3-ASR 0.6B（言語の識別 ECAPA-TDNN）"),
 
+    COHERE_NANO("音声認識", "Cohere Transcribe 2 Nano（言語の識別 ECAPA-TDNN）"),
+
     /** 読み上げのモデル（Supertonic 3）。 */
     SPEECH("読み上げ", "Supertonic 3"),
     ;
@@ -83,6 +85,7 @@ enum class ModelBundle(
             LARGE_TRANSLATION -> listOf(TranslationModel.LARGE.file)
             SENSE_VOICE -> SharedModelCatalog.recognition(SpeechModel.SENSE_VOICE)
             QWEN3_ASR -> SharedModelCatalog.recognition(SpeechModel.QWEN3_ASR) + SharedModelCatalog.ecapaLanguageId
+            COHERE_NANO -> SharedModelCatalog.recognition(SpeechModel.COHERE_NANO) + SharedModelCatalog.ecapaLanguageId
             SPEECH -> ModelCatalog.speech
         }
 
@@ -105,6 +108,7 @@ enum class ModelBundle(
         fun of(model: SpeechModel): ModelBundle = when (model) {
             SpeechModel.SENSE_VOICE -> SENSE_VOICE
             SpeechModel.QWEN3_ASR -> QWEN3_ASR
+            SpeechModel.COHERE_NANO -> COHERE_NANO
         }
 
         /** 初回の準備がそろったか（トップ画面を出せるか）。 */

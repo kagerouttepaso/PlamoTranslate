@@ -105,7 +105,7 @@ private fun assemble(scope: CoroutineScope, owner: () -> java.awt.Window?): Desk
     val qwen = DesktopQwen(settings, nativeDir, permitGpu)
     val asr = DesktopAsr(settings.modelDirectory, qwen)
     val audioPreferences = AudioPreferences(directory) {
-        SpeechModel.entries.firstOrNull(asr::hasRequiredFiles) ?: SpeechModel.DEFAULT
+        DesktopSpeechModels.supported.firstOrNull(asr::hasRequiredFiles) ?: SpeechModel.DEFAULT
     }
     val copy: (String) -> Unit = { value ->
         Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(value), null)

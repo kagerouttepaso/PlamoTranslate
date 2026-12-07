@@ -11,6 +11,7 @@ import app.plamotranslate.pipeline.speech.SegmentationProfile
 import app.plamotranslate.pipeline.speech.SpeechEngine
 import app.plamotranslate.pipeline.speech.SpeechModel
 import app.plamotranslate.llm.ProcessCompute
+import app.plamotranslate.llm.CohereAudioRecognizer
 import app.plamotranslate.llm.QwenAudioRecognizer
 import app.plamotranslate.pipeline.speech.SpeechTrialAudio
 import app.plamotranslate.log.Logs
@@ -78,7 +79,12 @@ internal suspend fun loadSpeechEngine(
                 } else "音声認識のモデルがありません。モデルの準備を確認してください。"
             }
             SpeechEngines.load(model, ModelCatalog.asrDir(app), ProcessCompute, profile, tuning, retain) {
-                AndroidQwen.load(app, tuning.transcribeThreads)
+                if (model == SpeechModel.COHERE_NANO) {
+                    val preferences = TranslationPreferences(app)
+                    CohereAudioRecognizer.load(File(ModelCatalog.modelsDir(app), SharedModelCatalog.cohereNano.path),
+                        app.applicationInfo.nativeLibraryDir, preferences.cpuOptions.variant,
+                        androidInferenceTarget(app, preferences), tuning.transcribeThreads)
+                } else AndroidQwen.load(app, tuning.transcribeThreads)
             }.also { loaded = it }
         }
     } catch (error: Throwable) {

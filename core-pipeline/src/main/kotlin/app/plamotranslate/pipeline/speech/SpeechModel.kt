@@ -1,6 +1,9 @@
 package app.plamotranslate.pipeline.speech
 
 import app.plamotranslate.llm.Language
+import app.plamotranslate.llm.isChinese
+
+private val cohereLanguages = setOf("ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh")
 
 /**
  * 音声認識モデルの一覧（docs/設計/会話翻訳.md「エンジンと出来事」）。設定の画面で前もって選び、
@@ -19,6 +22,7 @@ enum class SpeechModel(
     val languages: List<Language>,
     val identifiesLanguage: Boolean,
     val heavy: Boolean,
+    val identificationCandidates: Set<String>? = null,
 ) {
     SENSE_VOICE(
         "SenseVoice Small",
@@ -39,6 +43,14 @@ enum class SpeechModel(
         ),
         identifiesLanguage = false,
         heavy = true,
+    ),
+    COHERE_NANO(
+        "Cohere Transcribe 2 Nano",
+        "14言語の音声認識。会話翻訳では PLaMo が対応する12言語を選べます",
+        Language.entries.filter { (if (it.isChinese) "zh" else it.code) in cohereLanguages },
+        identifiesLanguage = false,
+        heavy = true,
+        identificationCandidates = cohereLanguages,
     ),
     ;
 

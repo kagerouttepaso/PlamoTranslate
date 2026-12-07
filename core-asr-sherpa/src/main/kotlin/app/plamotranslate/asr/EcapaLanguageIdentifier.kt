@@ -13,10 +13,11 @@ class EcapaLanguageIdentifier private constructor(
     private val environment: OrtEnvironment,
     private val session: OrtSession,
     private val labels: List<String>,
+    private val supported: Set<String>?,
 ) : LanguageIdentifier {
     override fun scores(samples: FloatArray, candidates: Set<String>?): Map<String, Float>? {
         if (samples.isEmpty()) return null
-        val indices = labels.indices.filter { candidates == null || labels[it] in candidates }
+        val indices = labels.indices.filter { (supported == null || labels[it] in supported) && (candidates == null || labels[it] in candidates) }
         if (indices.isEmpty()) return null
         val shape = longArrayOf(1, samples.size.toLong())
         return OnnxTensor.createTensor(environment, FloatBuffer.wrap(samples), shape).use { wave ->
@@ -37,7 +38,7 @@ class EcapaLanguageIdentifier private constructor(
         private const val LABEL_COUNT = 107
         private val quotedCode = Regex("\"([a-z]{2,3})\"")
 
-        fun load(asrDir: File, threads: Int): EcapaLanguageIdentifier {
+        fun load(asrDir: File, threads: Int, supported: Set<String>? = null): EcapaLanguageIdentifier {
             val labels = parseLabels(asrDir.resolve(SharedModelCatalog.ecapaLabels.path.removePrefix("asr/")).readText())
             val graph = asrDir.resolve(SharedModelCatalog.ecapaGraph.path.removePrefix("asr/"))
             val environment = OrtEnvironment.getEnvironment()
@@ -48,7 +49,7 @@ class EcapaLanguageIdentifier private constructor(
                 // 外部重みを同じディレクトリから読めるよう、グラフのファイルパスを渡す。
                 environment.createSession(graph.absolutePath, options)
             }
-            return EcapaLanguageIdentifier(environment, session, labels)
+            return EcapaLanguageIdentifier(environment, session, labels, supported)
         }
 
         private fun parseLabels(json: String): List<String> {

@@ -106,6 +106,7 @@ internal class DesktopAsr(private val models: Path, private val qwen: DesktopQwe
         val voice = SileroVoiceActivity.load(vad, profile.phraseSilenceSeconds, settings.vadThreshold, settings.vadMinSpeechSeconds)
         return try {
             val recognizer = when (settings.model) {
+                SpeechModel.COHERE_NANO -> error("Cohere Transcribe 2 Nano は Android 版で利用できます")
                 SpeechModel.QWEN3_ASR -> qwen.load(settings.transcribeThreads)
                 SpeechModel.SENSE_VOICE -> ScheduledSpeech.senseVoice(ProcessCompute, settings.transcribeThreads, directory.resolve("thread-profiles")) { JvmSenseVoice(directory, it, specified) }
             }

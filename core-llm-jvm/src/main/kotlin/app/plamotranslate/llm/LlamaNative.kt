@@ -47,6 +47,9 @@ internal object LlamaNative {
     external fun nativeCancel(request: java.nio.ByteBuffer)
     external fun nativeTranscribe(handle: Long, request: java.nio.ByteBuffer, samples: FloatArray, language: String): ByteArray?
     external fun nativeFreeAudio(handle: Long)
+    external fun nativeLoadCohere(path: String, threads: Int): Long
+    external fun nativeTranscribeCohere(handle: Long, request: java.nio.ByteBuffer, samples: FloatArray, language: String, threads: Int): ByteArray?
+    external fun nativeFreeCohere(handle: Long)
 
     /** [nativeTranslateJobs] の受け渡し口。どれも推論のスレッドから呼ばれる。 */
     interface JobCallback {

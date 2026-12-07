@@ -96,7 +96,12 @@ private val MODELS = listOf(
         source = "https://huggingface.co/ggml-org/Qwen3-ASR-0.6B-GGUF",
     ),
     ModelNotice(
-        "ECAPA-TDNN（VoxLingua107、ONNX 版）", "話している言語の識別（Qwen3-ASR と一緒に使う）",
+        "Cohere Transcribe 2 Nano（GGUF Q8_0）", "音声認識", "Cohere",
+        "Apache License 2.0", "https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano", LicenseText.APACHE,
+        source = "https://huggingface.co/cstr/cohere-transcribe-2.0-nano-GGUF",
+    ),
+    ModelNotice(
+        "ECAPA-TDNN（VoxLingua107、ONNX 版）", "話している言語の識別（Qwen3-ASR・Cohere と一緒に使う）",
         "SpeechBrain（ONNX への変換は drakulavich）",
         "Apache License 2.0", SharedModelCatalog.ECAPA_ORIGINAL, LicenseText.APACHE,
         source = "${SharedModelCatalog.ECAPA_SOURCE}/tree/${SharedModelCatalog.ECAPA_REVISION}",
@@ -127,6 +132,7 @@ private val MODELS = listOf(
 private data class SoftwareNotice(val name: String, val license: String, val text: LicenseText)
 
 private val SOFTWARE = listOf(
+    SoftwareNotice("CrispASR（Cohere の音声認識）", "MIT License", LicenseText.NATIVE),
     SoftwareNotice("llama.cpp・ggml（翻訳モデルの実行）", "MIT License", LicenseText.NATIVE),
     SoftwareNotice("Arm KleidiAI（計算の高速化）", "Apache License 2.0", LicenseText.NATIVE),
     SoftwareNotice("ONNX Runtime（文字認識・言語識別の実行）", "MIT License", LicenseText.NATIVE),

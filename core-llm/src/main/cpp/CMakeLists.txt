@@ -59,7 +59,10 @@ set(GGML_OPENCL           ON  CACHE BOOL "" FORCE)
 
 add_subdirectory(${THIRD_PARTY}/llama.cpp build-llama)
 
-add_library(plamo-llm SHARED plamo_llm.cpp qwen_audio.cpp)
+set(COHERE ${THIRD_PARTY}/crispasr)
+add_library(plamo-llm SHARED plamo_llm.cpp qwen_audio.cpp cohere_audio.cpp
+    ${COHERE}/cohere_v2.cpp ${COHERE}/align.cpp ${COHERE}/core/mel.cpp ${COHERE}/core/gguf_loader.cpp)
+target_include_directories(plamo-llm PRIVATE ${COHERE} ${THIRD_PARTY}/llama.cpp/ggml/src)
 target_link_libraries(plamo-llm PRIVATE mtmd llama ggml android log)
 # 16KBページの端末でも読み込めるようにする（NDK r28以降は既定だが明示する）
 target_link_options(plamo-llm PRIVATE "-Wl,-z,max-page-size=16384")

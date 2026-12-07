@@ -1,5 +1,6 @@
 package app.plamotranslate.asr
 
+import app.plamotranslate.pipeline.speech.SpeechModel
 import app.plamotranslate.pipeline.speech.SpeechEngine.Companion.SAMPLE_RATE
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -8,6 +9,19 @@ import org.junit.Test
 import java.io.File
 
 class EcapaLanguageIdentifierTest {
+    @Test
+    fun 言語を自動判定するときもCohereが聞ける言語だけを返す() {
+        val directory = System.getenv("PLAMO_ECAPA_TEST_ASR")
+        assumeNotNull(directory)
+        val supported = checkNotNull(SpeechModel.COHERE_NANO.identificationCandidates)
+        EcapaLanguageIdentifier.load(File(directory!!), 2, supported).use { identifier ->
+            val samples = FloatArray(SAMPLE_RATE)
+            assertEquals(supported, identifier.scores(samples, null)?.keys)
+            assertEquals(setOf("ja"), identifier.scores(samples, setOf("ja", "ru"))?.keys)
+            assertNull(identifier.scores(samples, setOf("ru")))
+        }
+    }
+
     @Test
     fun 配布モデルは波形から言語ごとの確率を返し指定した候補内で正規化する() {
         val asrDir = System.getenv("PLAMO_ECAPA_TEST_ASR")

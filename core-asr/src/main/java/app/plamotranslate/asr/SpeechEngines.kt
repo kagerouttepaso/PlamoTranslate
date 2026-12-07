@@ -46,16 +46,16 @@ object SpeechEngines {
         tuning: AsrTuning = AsrTuning(),
         /** 書き起こし直しのために保持する確定した発話の数（会話翻訳だけ。0 なら保持しない）。 */
         retainUtterances: Int = 0,
-        loadQwen: suspend () -> SpeechRecognizer,
+        loadGguf: suspend () -> SpeechRecognizer,
     ): SpeechEngine {
         val recognizer: SpeechRecognizer = when (model) {
             SpeechModel.SENSE_VOICE -> ScheduledSpeech.senseVoice(compute, tuning.transcribeThreads, asrDir.resolve("thread-profiles")) { SenseVoiceRecognizer.load(asrDir, it) }
-            SpeechModel.QWEN3_ASR -> loadQwen()
+            SpeechModel.QWEN3_ASR, SpeechModel.COHERE_NANO -> loadGguf()
         }
         var identifier: LanguageIdentifier? = null
         var vad: SileroVoiceActivity? = null
         try {
-            identifier = if (model == SpeechModel.QWEN3_ASR) ScheduledSpeech.identifier(compute, tuning.identifyThreads, asrDir.resolve("thread-profiles"), recognizer.cpuThreads) { EcapaLanguageIdentifier.load(asrDir, it) } else null
+            identifier = if (!model.identifiesLanguage) ScheduledSpeech.identifier(compute, tuning.identifyThreads, asrDir.resolve("thread-profiles"), recognizer.cpuThreads) { EcapaLanguageIdentifier.load(asrDir, it, model.identificationCandidates) } else null
             Logs.i("音声認識の組み立て: $model 書き起こし${tuning.transcribeThreads}（0は既定） 識別${tuning.identifyThreads}（書き起こしの CPU ${recognizer.cpuThreads}本を残して選ぶ） $profile VAD ${tuning.vadThreshold}/${tuning.vadMinSpeechSeconds}秒")
             vad = SileroVoiceActivity.load(File(asrDir, VAD), profile.phraseSilenceSeconds, tuning.vadThreshold, tuning.vadMinSpeechSeconds)
             return SpeechPipeline(

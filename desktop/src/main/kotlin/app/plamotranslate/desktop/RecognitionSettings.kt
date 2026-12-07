@@ -25,7 +25,7 @@ internal fun RecognitionSettings(
     val enabled = state.canConfigure && models.download == null
     var expanded by remember { mutableStateOf(false) }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(DesktopSize.gap)) {
-        SpeechModel.entries.forEach { model ->
+        DesktopSpeechModels.supported.forEach { model ->
             DesktopChoice(selected = model == settings.model, enabled = enabled,
                 onClick = { change(settings.copy(model = model)) }, label = { Text(model.label) })
         }

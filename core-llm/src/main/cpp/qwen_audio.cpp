@@ -129,6 +129,10 @@ std::string transcribe(AudioModel &audio, AudioRequest &request, const std::vect
 }
 }
 
+bool audio_request_cancelled(void *request) {
+    return static_cast<AudioRequest *>(request)->cancelled.load();
+}
+
 extern "C" JNIEXPORT jlong JNICALL Java_app_plamotranslate_llm_LlamaNative_nativeLoadAudio(
     JNIEnv *env, jobject, jstring model_path, jstring projector_path, jboolean gpu, jint encoder_threads, jint batch_threads, jint generation_threads) {
     try {

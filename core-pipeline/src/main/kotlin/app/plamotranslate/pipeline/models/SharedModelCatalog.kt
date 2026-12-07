@@ -112,12 +112,18 @@ object SharedModelCatalog {
     val qwenProjector = gguf("mmproj-Qwen3-ASR-0.6B-Q8_0.gguf", 214_392_544, "3b5e371a03e7d14bc1b5a66f38ff3c5eec3a99b3f96deb72b3814da9adafb16d")
     val qwenGguf = listOf(qwenWeights, qwenProjector)
 
+    private const val COHERE_FILE = "cohere-transcribe-2-nano-q8_0.gguf"
+    val cohereNano = asrFile("Cohere Transcribe 2 Nano Q8_0",
+        "$HF/cstr/cohere-transcribe-2.0-nano-GGUF/resolve/main/$COHERE_FILE", "cohere/$COHERE_FILE",
+        504_498_240, "190d17c4cc5eb57cea55d4b8dae41ec1c033c6f7e8a7bd1efcd526d0cc4e9037")
+
     /** 手動で配置した場合も、読み込み前に配布時の SHA-256 と照合するファイル。 */
-    fun requiresVerificationOnLoad(file: ModelFile) = file in qwenGguf || file in ecapaLanguageId
+    fun requiresVerificationOnLoad(file: ModelFile) = file == cohereNano || file in qwenGguf || file in ecapaLanguageId
 
     fun recognition(model: SpeechModel): List<ModelFile> = when (model) {
         SpeechModel.SENSE_VOICE -> senseVoice
         SpeechModel.QWEN3_ASR -> qwenGguf
+        SpeechModel.COHERE_NANO -> listOf(cohereNano)
     }
 
     private fun asrFile(label: String, url: String, path: String, size: Long, sha256: String) =

@@ -29,7 +29,7 @@ internal class AudioPreferences(
             playbackFrom = properties.language("playbackFrom") ?: defaults.playbackFrom,
             playbackTo = properties.language("playbackTo") ?: defaults.playbackTo,
             recognition = recognition.copy(
-                model = SpeechModel.entries.find { it.name == properties.getProperty("recognitionModel") } ?: defaultRecognition(),
+                model = DesktopSpeechModels.supported.find { it.name == properties.getProperty("recognitionModel") } ?: defaultRecognition(),
                 transcribeThreads = properties.getProperty("transcribeThreads")?.toIntOrNull()?.takeIf { it in 0..16 } ?: recognition.transcribeThreads,
                 identifyThreads = properties.getProperty("identifyThreads")?.toIntOrNull()?.takeIf { it in 1..8 } ?: recognition.identifyThreads,
                 cardLanguageSeconds = properties.number("cardLanguageSeconds")?.takeIf { it in 0.3f..3f } ?: recognition.cardLanguageSeconds,
