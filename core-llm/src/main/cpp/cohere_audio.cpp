@@ -10,6 +10,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_app_plamotranslate_llm_LlamaNative_nativ
     try {
         auto params = cohere_v2_context_default_params();
         params.n_threads = threads;
+        params.verbosity = 0;
         auto model = cohere_v2_init_from_file(to_std_string(env, path).c_str(), params);
         if (!model) throw std::runtime_error("Cohere のモデルを読み込めません");
         return reinterpret_cast<jlong>(model);

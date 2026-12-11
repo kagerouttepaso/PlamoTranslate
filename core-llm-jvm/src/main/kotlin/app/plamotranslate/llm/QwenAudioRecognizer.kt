@@ -17,7 +17,6 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -34,7 +33,7 @@ class QwenAudioRecognizer internal constructor(private val session: QwenAudioSes
     private val execution = Mutex()
     private val requests = mutableSetOf<Job>()
     private var closing = false
-    private var ownsModelSlot = false
+    internal var ownsModelSlot = false
 
     override fun recognizeAs(samples: FloatArray, language: String?): Recognition = runBlocking {
         transcribe(samples, language, RecognitionPriority.PARTIAL)
@@ -89,28 +88,12 @@ class QwenAudioRecognizer internal constructor(private val session: QwenAudioSes
         active.forEach { it.cancel() }
         runBlocking { active.forEach { it.join() } }
         session.close()
-        if (ownsModelSlot) modelSlot.unlock()
+        if (ownsModelSlot) GgufAudioModelSlot.unlock()
     }
 
     companion object {
-        // 試走の開始から採用した認識器の解放まで保持する。貸出数に合わせて読み直す間も保持する。
-        private val modelSlot = Mutex()
-
-        internal suspend fun <T> loadExclusive(create: suspend () -> Pair<QwenAudioRecognizer, T>): Pair<QwenAudioRecognizer, T> {
-            modelSlot.lock()
-            var recognizer: QwenAudioRecognizer? = null
-            try {
-                currentCoroutineContext().ensureActive()
-                val prepared = create()
-                recognizer = prepared.first
-                recognizer.ownsModelSlot = true
-                currentCoroutineContext().ensureActive()
-                return prepared
-            } catch (error: Throwable) {
-                if (recognizer == null) modelSlot.unlock() else recognizer.close()
-                throw error
-            }
-        }
+        internal suspend fun <T> loadExclusive(create: suspend () -> Pair<QwenAudioRecognizer, T>): Pair<QwenAudioRecognizer, T> =
+            GgufAudioModelSlot.loadExclusive(create, { it.ownsModelSlot = true }, { it.close() })
 
         /** 両 OS の試走とならし運転で同じ音声、候補、実装を使う。 */
         suspend fun prepare(

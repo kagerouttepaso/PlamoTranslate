@@ -113,8 +113,9 @@ object SharedModelCatalog {
     val qwenGguf = listOf(qwenWeights, qwenProjector)
 
     private const val COHERE_FILE = "cohere-transcribe-2-nano-q8_0.gguf"
+    private const val COHERE_GGUF = "$HF/cstr/cohere-transcribe-2.0-nano-GGUF/resolve/e6ea048e799a67d0d41085ccb48d72f34a6aaecb"
     val cohereNano = asrFile("Cohere Transcribe 2 Nano Q8_0",
-        "$HF/cstr/cohere-transcribe-2.0-nano-GGUF/resolve/main/$COHERE_FILE", "cohere/$COHERE_FILE",
+        "$COHERE_GGUF/$COHERE_FILE", "cohere/$COHERE_FILE",
         504_498_240, "190d17c4cc5eb57cea55d4b8dae41ec1c033c6f7e8a7bd1efcd526d0cc4e9037")
 
     /** 手動で配置した場合も、読み込み前に配布時の SHA-256 と照合するファイル。 */
