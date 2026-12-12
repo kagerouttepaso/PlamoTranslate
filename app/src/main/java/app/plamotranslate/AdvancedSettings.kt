@@ -188,20 +188,28 @@ private fun DetailedRecordsCard() {
 private fun RecognitionTuningCard() {
     val context = LocalContext.current
     val preferences = remember { RecognitionPreferences(context) }
+    val model = preferences.model
     // 既定に戻したときに選択の表示を読み直す
     var generation by remember { mutableIntStateOf(0) }
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("音声認識の調整", style = MaterialTheme.typography.titleMedium)
             Text(
-                "書き起こしの遅さを調べるための値です。次に会話翻訳・音声入力を開いたときに効きます。",
+                "スレッド数は音声認識モデルごとに保存します。次に会話翻訳・音声入力を開いたときに反映されます。",
                 style = MaterialTheme.typography.bodySmall,
             )
-            key(generation) {
-                TuningChips("書き起こしのスレッド数", listOf(0, 1, 2, 4, 6, 8), preferences.transcribeThreads, { if (it == 0) "既定" else "$it" }) {
-                    preferences.transcribeThreads = it
+            key(model, generation) {
+                val tuning = preferences.asrTuning(model)
+                Text(model.label, style = MaterialTheme.typography.titleSmall)
+                TuningChips("書き起こしのスレッド数", listOf(0, 1, 2, 4, 6, 8), tuning.transcribeThreads, { if (it == 0) "自動" else "$it" }) {
+                    preferences.setTranscribeThreads(model, it)
                 }
-                TuningChips("言語の識別のスレッド数", listOf(0, 1, 2, 4), preferences.identifyThreads, { if (it == 0) "自動" else "$it" }) { preferences.identifyThreads = it }
+                if (!model.identifiesLanguage) {
+                    TuningChips("言語識別のスレッド数", listOf(0, 1, 2, 4), tuning.identifyThreads, { if (it == 0) "自動" else "$it" }) {
+                        preferences.setIdentifyThreads(model, it)
+                    }
+                }
+                Text("全モデル共通", style = MaterialTheme.typography.titleSmall)
                 TuningChips("カードの言語を決める長さ", listOf(0.8f, 1.0f, 1.5f, 2.0f), preferences.cardLanguageSeconds, { "${it}秒" }) {
                     preferences.cardLanguageSeconds = it
                 }
@@ -212,8 +220,9 @@ private fun RecognitionTuningCard() {
                     preferences.vadMinSpeechSeconds = it
                 }
             }
+            Text("このモデルのスレッド数と全モデル共通の調整を既定に戻します。", style = MaterialTheme.typography.bodySmall)
             OutlinedButton(onClick = {
-                preferences.resetTuning()
+                preferences.resetTuning(model)
                 generation++
             }) { Text("既定に戻す") }
         }

@@ -18,6 +18,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -321,6 +322,30 @@ class TranslationStreamTest {
         val sequential = FakeEngine(parallel = 1)
         stream(sequential).also { it.submit(listOf(Segment(1, long))) }.collectUntilDone(setOf(1))
         assertEquals(1, sequential.requests.size)
+    }
+
+    @Test
+    fun 生成上限で切れた途中訳を同じ原文の確定訳に使わない() {
+        val cache = MemoryCache()
+        val limited = object : JobEngine {
+            override val parallel = 1
+            override suspend fun run(slots: Int, source: JobSource, maxTokens: Int): Int {
+                val (id, _) = checkNotNull(source.next())
+                source.onText(id, "途中")
+                source.onTruncated(id)
+                return maxTokens
+            }
+        }
+        val first = stream(limited, cache, options = TranslationStream.Options(Language.EN, Language.JA, maxTokens = 1))
+        first.submit(listOf(Segment(1, "Hello")))
+        first.collectUntilDone(setOf(1))
+        first.submit(listOf(Segment(3, "Hello")))
+        assertFalse(first.collectUntilDone(setOf(3)).filterIsInstance<SegmentUpdate.Final>().single().cached)
+        val next = stream(FakeEngine(parallel = 1), cache)
+        next.submit(listOf(Segment(2, "Hello")))
+        val final = next.collectUntilDone(setOf(2)).filterIsInstance<SegmentUpdate.Final>().single()
+        assertEquals("訳「Hello」", final.text)
+        assertFalse(final.cached)
     }
 
     @Test

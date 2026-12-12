@@ -15,6 +15,7 @@ import app.plamotranslate.pipeline.speech.SpeechEvent
 import app.plamotranslate.pipeline.speech.SpeechLanguages
 import app.plamotranslate.pipeline.speech.SpeechModel
 import app.plamotranslate.pipeline.translation.SegmentUpdate
+import app.plamotranslate.pipeline.translation.MemoryCache
 import app.plamotranslate.pipeline.translation.TranslationStream
 import app.plamotranslate.pipeline.translation.translateOne
 import kotlinx.coroutines.CancellationException
@@ -43,6 +44,8 @@ internal enum class AudioPhase(val label: String) {
     IDLE("停止中"), STARTING("音声入力を準備中…"), LISTENING("聞き取り中…"), STOPPING("話していた分を確定中…"),
 }
 
+internal data class RecognitionThreads(val transcribe: Int = 0, val identify: Int = 0)
+
 internal data class AudioSelection(
     val source: AudioSource = AudioSource.MICROPHONE,
     val self: Language = Language.JA,
@@ -50,8 +53,21 @@ internal data class AudioSelection(
     val playbackFrom: Language = Language.EN,
     val playbackTo: Language = Language.JA,
     val recognition: DesktopRecognitionSettings = DesktopRecognitionSettings(),
+    /** 選択中の値は recognition が持つ。モデルを替えたときだけ、スレッド数を入れ替える。 */
+    val otherThreads: Map<SpeechModel, RecognitionThreads> = emptyMap(),
 ) {
     val languages get() = recognition.model.languages
+
+    val currentThreads get() = RecognitionThreads(recognition.transcribeThreads, recognition.identifyThreads)
+
+    fun withRecognition(settings: DesktopRecognitionSettings): AudioSelection {
+        if (settings.model == recognition.model) return copy(recognition = settings)
+        val next = otherThreads[settings.model] ?: RecognitionThreads()
+        return copy(
+            recognition = settings.copy(transcribeThreads = next.transcribe, identifyThreads = next.identify),
+            otherThreads = (otherThreads - settings.model) + (recognition.model to currentThreads),
+        ).validLanguages()
+    }
 
     /**
      * 話す言語が先に決まっているか。マイクは話した言語で話し手を決める（Android 版と同じ）ので決めない。
@@ -116,7 +132,7 @@ internal class AudioPresenter(
     private val scope: CoroutineScope,
     private val capture: AudioCapture,
     private val loadEngine: suspend (AudioSelection) -> SpeechEngine,
-    private val openTranslation: (CoroutineScope, TranslationStream.Options) -> TranslationStream,
+    private val openTranslation: (CoroutineScope, TranslationStream.Options, MemoryCache) -> TranslationStream,
     initialSelection: AudioSelection = AudioSelection(),
     private val saveSelection: (AudioSelection) -> Unit = {},
     private val io: CoroutineDispatcher = Dispatchers.IO,
@@ -172,7 +188,7 @@ internal class AudioPresenter(
     }
 
     fun setRecognition(settings: DesktopRecognitionSettings) {
-        if (settings != selection.recognition) configure(selection.copy(recognition = settings).validLanguages())
+        if (settings != selection.recognition) configure(selection.withRecognition(settings))
     }
 
     fun usePreparedRecognition(model: SpeechModel) {
@@ -254,10 +270,9 @@ internal class AudioPresenter(
 
     fun exportLog() = withLog { turns ->
         val file = chooseLog(DesktopConversationLog.fileName(turns)) ?: return@withLog
-        val text = DesktopConversationLog.format(turns)
         scope.launch {
             try {
-                withContext(io) { Files.writeString(file, text) }
+                withContext(io) { Files.writeString(file, DesktopConversationLog.format(turns)) }
                 mutableState.value = state.value.copy(notice = "会話ログを保存しました。", error = null)
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -425,7 +440,7 @@ internal class AudioPresenter(
             Effect.ReleaseRecognition -> releaseRecognition(current)
             is Effect.TranslateFinal -> translations.launch { translateFinal(current, effect) }
             is Effect.TranslatePartial -> translatePartial(current, effect)
-            is Effect.CancelPartial -> cancelPartial(current, effect.requestId)
+            is Effect.CancelPartial -> cancelPartial(effect.requestId)
             is Effect.Retranscribe -> engine?.retranscribe(effect.utterance, effect.language)
         }
     }
@@ -448,7 +463,7 @@ internal class AudioPresenter(
         val job = translations.launch(start = CoroutineStart.LAZY) {
             var text: String? = null
             try {
-                val result = translate(effect.text, TranslationStream.Options(effect.source, effect.target, maxTokens = 160))
+                val result = translate(effect.text, TranslationStream.Options(effect.source, effect.target, maxTokens = 160), effect.cache)
                 text = (result as? SegmentUpdate.Final)?.text
             } finally {
                 if (current === session && partialJob?.first == effect.requestId) {
@@ -461,19 +476,17 @@ internal class AudioPresenter(
         job.start()
     }
 
-    private fun cancelPartial(current: ConversationSession, requestId: Long) {
+    private fun cancelPartial(requestId: Long) {
         val job = partialJob?.takeIf { it.first == requestId }?.second ?: return
         partialJob = null
         job.cancel()
-        // 実行前に取り消すと本体の finally は動かないため、ここで中核に完了を返す。
-        handle(current, Event.PartialDone(requestId, null))
     }
 
     private suspend fun translateFinal(current: ConversationSession, effect: Effect.TranslateFinal) {
         val turn = effect.turn
         var done = Event.FinalDone(turn.id, "", 0, failure = "翻訳が中断されました。")
         try {
-            val result = translate(turn.original, TranslationStream.Options(turn.direction.source, effect.target)) {
+            val result = translate(turn.original, TranslationStream.Options(turn.direction.source, effect.target), effect.cache) {
                 handle(current, Event.FinalProgress(turn.id, it))
             }
             done = when (result) {
@@ -492,9 +505,10 @@ internal class AudioPresenter(
     private suspend fun translate(
         text: String,
         options: TranslationStream.Options,
+        cache: MemoryCache,
         progress: (String) -> Unit = {},
     ): SegmentUpdate = coroutineScope {
-        val stream = openTranslation(this, options)
+        val stream = openTranslation(this, options, cache)
         try {
             stream.translateOne(text, progress)
         } finally {

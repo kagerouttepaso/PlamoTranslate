@@ -24,6 +24,7 @@
 #include <fstream>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "ggml-backend.h"
@@ -100,7 +101,10 @@ constexpr int64_t TARGET_TOKEN_NANOS = 12'000'000;
 struct Engine {
     llama_model *model = nullptr;
     llama_context *ctx = nullptr;
-    llama_sampler *sampler = nullptr;
+    llama_batch batch{};
+    bool reuse_input = false;
+    // 同じ列の直前の入力。生成した部分は次の依頼には使わない。
+    std::vector<std::vector<llama_token>> prompts;
     std::vector<llama_token> stop_tokens;  // <|plamo:tag|>、<|plamo:bos|>
     int n_ctx = 0;
 
@@ -325,6 +329,25 @@ std::string token_to_piece(const llama_vocab *vocab, llama_token token) {
     return big;
 }
 
+}  // namespace
+
+// 温度0の貪欲法。全語彙の候補配列を作らず、独立した列ごとに最大値を求める。
+// 最後に先頭から探すことで、最大値が複数あっても llama.cpp と同じ最初の語を選ぶ。
+llama_token greedy_token(const float *logits, int count) {
+    constexpr int width = 8;
+    float maxima[width];
+    std::fill_n(maxima, width, logits[0]);
+    int i = 0;
+    for (; i + width <= count; i += width) {
+        for (int j = 0; j < width; ++j) maxima[j] = std::max(maxima[j], logits[i + j]);
+    }
+    float best = *std::max_element(maxima, maxima + width);
+    for (; i < count; ++i) best = std::max(best, logits[i]);
+    if (!(best > logits[0])) return 0;
+    return (llama_token) (std::find(logits, logits + count, best) - logits);
+}
+
+namespace {
 // 末尾の不完全なUTF-8の並びを除いた長さを返す。1文字が複数トークンに分かれる場合に備える
 size_t complete_utf8_length(const std::string &s) {
     size_t len = s.size();
@@ -474,6 +497,9 @@ Java_app_plamotranslate_llm_LlamaNative_nativeLoad(JNIEnv *env, jobject, jstring
     // 複数の文を同時に訳すためのシーケンスの数（nativeTranslateJobs）。KVキャッシュは全部のシーケンスで1つを分け合うので、
     // 1文だけを訳すときは n_ctx をそのまま使える（分けると1本あたり n_ctx / n_seq になり、長い文が入らない）
     cparams.n_seq_max = n_seq_max;
+    // 入力が何トークンでも、次の語の得点が要るのは各列の末尾だけ。
+    cparams.n_outputs_max = n_seq_max;
+    cparams.n_outputs_max_per_seq = 1;
     cparams.kv_unified = true;
     cparams.n_threads = n_threads;
     cparams.n_threads_batch = n_threads;
@@ -494,6 +520,10 @@ Java_app_plamotranslate_llm_LlamaNative_nativeLoad(JNIEnv *env, jobject, jstring
     engine->model = model;
     engine->ctx = ctx;
     engine->n_ctx = n_ctx;
+#if defined(__ANDROID__)
+    // 入力を分割したときに出力を照合できたのは Android の CPU。GPU と Windows では全入力を計算する。
+    engine->reuse_input = n_gpu_layers == 0;
+#endif
     engine->boost = boost;
 
     // スレッドプールを先に作って常駐させ、増えたスレッドを性能ヒントの対象として覚える
@@ -515,8 +545,7 @@ Java_app_plamotranslate_llm_LlamaNative_nativeLoad(JNIEnv *env, jobject, jstring
         }
 #endif
     }
-    engine->sampler = llama_sampler_chain_init(llama_sampler_chain_default_params());
-    llama_sampler_chain_add(engine->sampler, llama_sampler_init_greedy());  // 温度0
+    engine->batch = llama_batch_init(n_ctx, 0, 1);
 
     const llama_vocab *vocab = llama_model_get_vocab(model);
     for (const char *stop : {"<|plamo:tag|>", "<|plamo:bos|>"}) {
@@ -563,6 +592,8 @@ Java_app_plamotranslate_llm_LlamaNative_nativeWindowsCoreClasses(JNIEnv *env, jo
                 if (mask & 1) {
                     classes.push_back(current.Group * 64 + bit);
                     classes.push_back(core->Processor.EfficiencyClass);
+                    // 同じ物理コアを共有する論理 CPU は、同じレコードに属する。
+                    classes.push_back(static_cast<jint>(offset));
                 }
             }
         }
@@ -582,7 +613,7 @@ Java_app_plamotranslate_llm_LlamaNative_nativeFree(JNIEnv *, jobject, jlong hand
 #if defined(__ANDROID__)
     if (engine->hint) APerformanceHint_closeSession(engine->hint);
 #endif
-    llama_sampler_free(engine->sampler);
+    llama_batch_free(engine->batch);
     llama_free(engine->ctx);
     if (engine->threadpool && g_threadpool_free) g_threadpool_free(engine->threadpool);
     llama_model_free(engine->model);
@@ -597,7 +628,7 @@ Java_app_plamotranslate_llm_LlamaNative_nativeFree(JNIEnv *, jobject, jlong hand
 // callback（Kotlin の LlamaNative.JobCallback）：
 //   nextJob() → 次の依頼の番号。無ければ -1。prompt(id) → その依頼のプロンプト。
 //   onToken(id, bytes) → 0＝続ける、1＝その依頼だけ止める、2＝全部止める。
-//   onFinished(id) → その依頼の生成が終わった（止めた場合も含む）。onFinished の中で次の依頼を足してよい。
+//   onFinished(id, complete) → その依頼の生成が終わった。終端に達したときだけ complete。中で次の依頼を足してよい。
 //   onTooLong(id) → トークンに分けられなかったか、シーケンス1本分のコンテキストに入らないので訳さなかった
 //   （呼ぶ側がシーケンスを減らして訳し直す）。
 // 戻り値は全部の依頼を合わせた生成トークン数、または負のエラーコード（ERR_DECODE・ERR_CALLBACK）。
@@ -614,7 +645,7 @@ Java_app_plamotranslate_llm_LlamaNative_nativeTranslateJobs(JNIEnv *env, jobject
     jmethodID m_next = env->GetMethodID(cb_class, "nextJob", "()I");
     jmethodID m_prompt = env->GetMethodID(cb_class, "prompt", "(I)Ljava/lang/String;");
     jmethodID m_token = env->GetMethodID(cb_class, "onToken", "(I[B)I");
-    jmethodID m_finished = env->GetMethodID(cb_class, "onFinished", "(I)V");
+    jmethodID m_finished = env->GetMethodID(cb_class, "onFinished", "(IZ)V");
     jmethodID m_too_long = env->GetMethodID(cb_class, "onTooLong", "(I)V");
     if (!m_next || !m_prompt || !m_token || !m_finished || !m_too_long) return ERR_CALLBACK;
 
@@ -624,10 +655,13 @@ Java_app_plamotranslate_llm_LlamaNative_nativeTranslateJobs(JNIEnv *env, jobject
 
     ensure_hint(engine);
     llama_memory_t memory = llama_get_memory(engine->ctx);
-    if (trace_startup) startup_stage("KVメモリのクリア 開始");
-    llama_memory_clear(memory, true);
-    if (trace_startup) startup_stage("KVメモリのクリア 完了 / 入力準備 開始");
-    llama_sampler_reset(engine->sampler);
+    auto &prompts = engine->prompts;
+    if (!engine->reuse_input || (int) prompts.size() != n_slots) {
+        // 列あたりの容量が変わるので、前の割り当ては全て無効にする。
+        llama_memory_clear(memory, false);
+        prompts.assign(n_slots, {});
+    }
+    const int n_vocab = llama_vocab_n_tokens(vocab);
 
     struct Slot {
         int job = -1;        // 訳している依頼の番号。-1なら空き
@@ -640,7 +674,7 @@ Java_app_plamotranslate_llm_LlamaNative_nativeTranslateJobs(JNIEnv *env, jobject
     std::vector<Slot> slots(n_slots);
 
     // 1回のdecodeに入るのは、各シーケンスの新しいプロンプト（シーケンス1本分まで）か生成の1トークンなので、n_ctx に収まる
-    llama_batch batch = llama_batch_init(engine->n_ctx, 0, 1);
+    llama_batch &batch = engine->batch;
     auto add = [&batch](llama_token token, int pos, int seq, bool logits) {
         batch.token[batch.n_tokens] = token;
         batch.pos[batch.n_tokens] = pos;
@@ -649,9 +683,9 @@ Java_app_plamotranslate_llm_LlamaNative_nativeTranslateJobs(JNIEnv *env, jobject
         batch.logits[batch.n_tokens] = logits;
         return batch.n_tokens++;
     };
-    auto finish = [&](int s) {
-        env->CallVoidMethod(callback, m_finished, (jint) slots[s].job);
-        llama_memory_seq_rm(memory, s, -1, -1);
+    auto finish = [&](int s, bool complete) {
+        env->CallVoidMethod(callback, m_finished, (jint) slots[s].job, complete ? JNI_TRUE : JNI_FALSE);
+        llama_memory_seq_rm(memory, s, (int) prompts[s].size(), -1);
         slots[s] = Slot();
     };
 
@@ -662,6 +696,7 @@ Java_app_plamotranslate_llm_LlamaNative_nativeTranslateJobs(JNIEnv *env, jobject
     int64_t t_decode = 0;
     int total = 0;
     int n_prompt = 0;
+    int n_reused = 0;
     int n_jobs = 0;
     int n_max_busy = 0;
     int rc = 0;
@@ -674,13 +709,18 @@ Java_app_plamotranslate_llm_LlamaNative_nativeTranslateJobs(JNIEnv *env, jobject
         for (int s = 0; s < n_slots && !stop_all; ++s) {
             Slot &q = slots[s];
             if (q.job < 0 || q.i_logits < 0) continue;
-            // 貪欲法（温度0）は状態を持たないので、サンプラーは全部のシーケンスで1つを使う
-            const llama_token token = llama_sampler_sample(engine->sampler, engine->ctx, q.i_logits);
+            const float *logits = llama_get_logits_ith(engine->ctx, q.i_logits);
+            if (!logits) {
+                rc = ERR_DECODE;
+                stop_all = true;
+                break;
+            }
+            const llama_token token = greedy_token(logits, n_vocab);
             if (trace_startup && total == 0) startup_stage("最初のトークン選択 完了");
             q.i_logits = -1;
             if (llama_vocab_is_eog(vocab, token) ||
                 std::find(engine->stop_tokens.begin(), engine->stop_tokens.end(), token) != engine->stop_tokens.end()) {
-                finish(s);
+                finish(s, true);
                 if (env->ExceptionCheck()) stop_all = true;
                 continue;
             }
@@ -702,13 +742,13 @@ Java_app_plamotranslate_llm_LlamaNative_nativeTranslateJobs(JNIEnv *env, jobject
                     break;
                 }
                 if (action == 1) {
-                    finish(s);
+                    finish(s, false);
                     if (env->ExceptionCheck()) stop_all = true;
                     continue;
                 }
             }
             if (q.n_generated >= q.n_predict) {
-                finish(s);
+                finish(s, false);
                 if (env->ExceptionCheck()) stop_all = true;
                 continue;
             }
@@ -738,7 +778,7 @@ Java_app_plamotranslate_llm_LlamaNative_nativeTranslateJobs(JNIEnv *env, jobject
                     stop_all = true;
                     break;
                 }
-                const std::vector<llama_token> tokens = tokenize(vocab, to_std_string(env, jprompt), true);
+                auto tokens = tokenize(vocab, to_std_string(env, jprompt), true);
                 env->DeleteLocalRef(jprompt);
                 const int n = (int) tokens.size();
                 // 原文と同じくらいの長さの訳がシーケンス1本分に入らなければ、途中で切れるので訳さない
@@ -750,14 +790,30 @@ Java_app_plamotranslate_llm_LlamaNative_nativeTranslateJobs(JNIEnv *env, jobject
                     }
                     continue;
                 }
-                for (int i = 0; i < n; ++i) {
+                // PFML3を組み立てた後のトークンで比較。末尾は次の語の得点を得るため必ず計算する。
+                // 試走は同じ文を繰り返すので、完全一致では入力の計算も含めて測る。
+                auto &previous = prompts[s];
+                int common = 0;
+                if (!previous.empty() && previous != tokens && llama_memory_seq_pos_min(memory, s) == 0) {
+                    const int limit = std::min({n - 1, (int) previous.size(), llama_memory_seq_pos_max(memory, s) + 1});
+                    while (common < limit && tokens[common] == previous[common]) ++common;
+                    // 入力の末尾を同じ行位置で処理できるよう、8行単位で再利用する。
+                    common = common / 8 * 8;
+                }
+                if (!previous.empty() && !llama_memory_seq_rm(memory, s, common, -1)) {
+                    llama_memory_seq_rm(memory, s, -1, -1);
+                    common = 0;
+                }
+                for (int i = common; i < n; ++i) {
                     const int at = add(tokens[i], i, s, i == n - 1);
                     if (i == n - 1) q.i_logits = at;
                 }
                 q.job = id;
                 q.n_past = n;
                 q.n_predict = std::min<int>(max_tokens, budget - n);
-                n_prompt += n;
+                if (engine->reuse_input) previous = std::move(tokens);
+                n_prompt += n - common;
+                n_reused += common;
                 ++n_jobs;
                 break;
             }
@@ -778,15 +834,16 @@ Java_app_plamotranslate_llm_LlamaNative_nativeTranslateJobs(JNIEnv *env, jobject
         ++decode_count;
         t_decode += ggml_time_us() - t0;
     }
-    llama_batch_free(batch);
+    // 途中までしか計算していない列を次の依頼に渡さない。
+    if (stop_all || rc != 0 || env->ExceptionCheck()) prompts.clear();
     if (env->ExceptionCheck()) return ERR_CALLBACK;
     if (rc != 0) return rc;
     if (trace_startup) startup_stage("初回推論 完了");
     const int64_t t_end = ggml_time_us();
-    LOGI("翻訳（同時%d本）: %d件、プロンプト %d トークン、生成 %d トークン、%.0fms（合計 %.1f トークン/秒、最大%d本が同時） ヒント=%s threads=%d %s",
+    LOGI("翻訳（同時%d本）: %d件、プロンプト %d トークン、生成 %d トークン、%.0fms（合計 %.1f トークン/秒、最大%d本が同時） ヒント=%s threads=%d 再利用=%d %s",
          n_slots, n_jobs, n_prompt, total, (t_end - t_start) / 1000.0,
          t_end > t_start ? (n_prompt + total) * 1e6 / (double) (t_end - t_start) : 0.0, n_max_busy,
-         has_hint(engine) ? "有" : "無", llama_n_threads(engine->ctx), cpu_state().c_str());
+         has_hint(engine) ? "有" : "無", llama_n_threads(engine->ctx), n_reused, cpu_state().c_str());
 #if defined(_WIN32)
     if (n_jobs == 1 && total > 1 && first_token_us > 0 && t_end > first_token_us) {
         LOGI("生成: %.1f トークン/秒（最初の生成トークンから終了まで）", (total - 1) * 1e6 / (t_end - first_token_us));

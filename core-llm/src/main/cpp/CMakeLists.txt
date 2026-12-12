@@ -58,6 +58,7 @@ set(GGML_CPU_KLEIDIAI     ON  CACHE BOOL "" FORCE)
 set(GGML_OPENCL           ON  CACHE BOOL "" FORCE)
 
 add_subdirectory(${THIRD_PARTY}/llama.cpp build-llama)
+include(mtmd_threads.cmake)
 
 set(COHERE ${THIRD_PARTY}/crispasr)
 add_library(plamo-llm SHARED plamo_llm.cpp qwen_audio.cpp cohere_audio.cpp

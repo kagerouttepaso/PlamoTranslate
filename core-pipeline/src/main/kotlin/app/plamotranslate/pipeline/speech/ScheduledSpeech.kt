@@ -75,7 +75,7 @@ object ScheduledSpeech {
 
     suspend fun senseVoice(compute: ComputeResources, threads: Int, directory: java.io.File? = null, create: (Int) -> SpeechRecognizer): SpeechRecognizer {
         val session = prepare(compute, ThreadBenchmark.Purpose.Transcription, "SenseVoice", "small-int8-2024-07-17/sherpa-2.0.1", directory, threads, create) { it.recognize(SpeechTrialAudio.samples) }
-        return object : SpeechRecognizer by checkNotNull(session.model) {
+        return object : SpeechRecognizer {
             override val cpuThreads get() = session.requested
             override fun recognize(samples: FloatArray) = recognizeAs(samples, null)
             override fun recognizeAs(samples: FloatArray, language: String?) = runBlocking {
@@ -92,12 +92,16 @@ object ScheduledSpeech {
         create: (Int) -> LanguageIdentifier): LanguageIdentifier {
         val session = prepare(compute, ThreadBenchmark.Purpose.LanguageIdentification, "ECAPA-TDNN", SharedModelCatalog.ECAPA_REVISION, directory, threads, create,
             transcriberThreads) { it.scores(SpeechTrialAudio.samples, null) }
+        // 予算が試走時より縮んでも、話し中の自動識別で CPU の途中認識を毎回追い出さない。
+        // 確定時も同じ本数で動かし、優先度を変えるたびに ONNX セッションを作り直すのを避ける。
+        val reserved = if (threads == 0 && transcriberThreads > 0) 1 else 0
         return object : LanguageIdentifier {
+            override val identificationThreads get() = session.requested
             override fun scores(samples: FloatArray, candidates: Set<String>?) = runBlocking {
                 scores(samples, candidates, RecognitionPriority.LANGUAGE)
             }
             override suspend fun scores(samples: FloatArray, candidates: Set<String>?, priority: RecognitionPriority) =
-                session.use(priority.work) { it.scores(samples, candidates) }
+                session.use(priority.work.copy(reservedCpu = reserved)) { it.scores(samples, candidates) }
             override fun close() = session.close()
         }
     }

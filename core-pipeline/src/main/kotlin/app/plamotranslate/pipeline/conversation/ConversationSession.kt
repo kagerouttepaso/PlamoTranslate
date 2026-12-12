@@ -5,6 +5,7 @@ import app.plamotranslate.pipeline.speech.SpeechEvent
 import app.plamotranslate.pipeline.speech.SpeechLanguages
 import app.plamotranslate.pipeline.speech.SpeechModel
 import app.plamotranslate.pipeline.speech.Utterance
+import app.plamotranslate.pipeline.translation.MemoryCache
 
 /**
  * 会話の1発話。原文は話した言語、訳文は訳した先の言語。表示の文（かかった時間、失敗のメッセージ）は画面の側が組み立てる。
@@ -83,9 +84,8 @@ data class LiveSpeech(
  *
  * 翻訳エンジンは1本のスレッドで1件ずつ動くので、確定訳を優先する。
  * - 確定訳は、話した順に1件ずつ渡す。
- * - 途中訳は、渡している途中訳が終わるまで、届いた途中の文字のうち最新のものだけを持つ（古いものは捨てる）。
- *   確定訳が残っている間は始めない。
- * - 確定した発話が来たら、走っている途中訳を取り消す。途中訳はカードの番号で持ち、話し中でなくなったカードの途中訳は始めない。
+ * - 途中訳は、書き起こしや翻訳の確定を待つ間も、話し中のカードの最新の文字だけを持つ。
+ * - 確定訳を始めるときは走っている途中訳を取り消す。空いたときにまだ話し中なら、そのカードの最新の文字から再開する。
  *
  * 聞くことの始めと止める順番もここで決める：準備が済み、入力を使えると（[Event.InputAvailable]）、または手動で始めると（[Event.Started]）、聞き始める作業（[Effect.Begin]）を返す。止める
  * （[Event.StopRequested]）と、話していた分を確定させる作業（[Effect.Flush]）を返し、確定し終えたら（[SpeechEvent.Flushed]）
@@ -168,10 +168,11 @@ class ConversationSession(
 
     sealed interface Effect {
         /** 確定した発話を [target]（発話の向きの訳す先。null でないもの）へ訳す。終わったら [Event.FinalDone] を返す。 */
-        data class TranslateFinal(val turn: Turn, val target: Language) : Effect
+        data class TranslateFinal(val turn: Turn, val target: Language, val cache: MemoryCache) : Effect
 
-        /** 途中の文字を訳す。終わったら（取り消されても）[Event.PartialDone] を返す。 */
-        data class TranslatePartial(val requestId: Long, val text: String, val source: Language, val target: Language) : Effect
+        /** 途中の文字を訳す。終わったら [Event.PartialDone] を返す。[CancelPartial] 後の結果は無視する。 */
+        data class TranslatePartial(val requestId: Long, val text: String, val source: Language, val target: Language,
+                                    val cache: MemoryCache) : Effect
 
         /** 渡している途中訳を取り消す（確定訳を先にするため）。 */
         data class CancelPartial(val requestId: Long) : Effect
@@ -198,6 +199,9 @@ class ConversationSession(
     }
 
     private val router = LanguageRouter(mode, self, heard)
+
+    /** 同じ会話の途中訳と確定訳で共有する。消去前に走っていた処理の書き戻しも新しい会話に持ち込まない。 */
+    private var translationCache = MemoryCache()
 
     val self: Language get() = router.self
     val mode: PartnerMode get() = router.mode
@@ -246,7 +250,7 @@ class ConversationSession(
     private var nextTurnId = 0L
     private var nextRequestId = 0L
 
-    private data class PartialRequest(val id: Long, val card: Long, val text: String, val source: Language, val target: Language)
+    private data class PartialRequest(val id: Long, val card: Long, val direction: Direction)
 
     /** まだ渡していない確定した発話（話した順）。 */
     private val finalQueue = ArrayDeque<QueuedFinal>()
@@ -272,8 +276,8 @@ class ConversationSession(
 
     private fun isStaleFinal(turnId: Long): Boolean = finalStale && finalRunning == turnId
 
-    /** 次に渡す途中訳（最新の1件だけ）。 */
-    private var partialPending: PartialRequest? = null
+    /** 次に訳すカード。文字と向きは渡すときにカードから読む。 */
+    private var partialPending: Long? = null
 
     /** 渡している途中訳。 */
     private var partialRunning: PartialRequest? = null
@@ -308,7 +312,7 @@ class ConversationSession(
                 if (request != null) partialRunning = null
                 // 訳し終えたときにまだ聞き取り中のカードなら、そのカードに出す
                 if (request != null && event.text != null) updateCard(request.card) {
-                    if (it.direction?.source == request.source && it.direction.target == request.target) {
+                    if (it.direction == request.direction) {
                         it.copy(translation = event.text)
                     } else it
                 }
@@ -360,6 +364,7 @@ class ConversationSession(
             is Event.RecognitionBusy -> recognitionBusy = event.busy
             is Event.LanguageSwapped -> swapLanguage(event.turnId, effects)
             Event.Cleared -> {
+                translationCache = MemoryCache()
                 turns = emptyList()
                 finalQueue.clear()
             }
@@ -380,11 +385,7 @@ class ConversationSession(
             is SpeechEvent.CardFinished -> {
                 val card = listeningCards.firstOrNull { it.card == event.card }
                 listeningCards = listeningCards.filterNot { it.card == event.card }
-                event.utterance?.let { utterance ->
-                    // 確定訳を優先する：途中訳は止める
-                    partialRunning?.let { effects += Effect.CancelPartial(it.id) }
-                    onUtterance(utterance, specifiedLanguage, card)
-                }
+                event.utterance?.let { onUtterance(it, specifiedLanguage, card) }
             }
             // 止めて、話していた分を確定し終えた
             SpeechEvent.Flushed -> if (phase == Phase.STOPPING) {
@@ -408,10 +409,7 @@ class ConversationSession(
         val direction = specifiedLanguage?.let(router::chosen) ?: router.preview(event.text, event.lang)
         val keep = card.translation.takeIf { card.direction == direction }.orEmpty()
         updateCard(event.card) { it.copy(text = event.text, direction = direction, translation = keep) }
-        val target = direction.target
-        if (event.text.isNotEmpty() && target != null) {
-            partialPending = PartialRequest(nextRequestId++, event.card, event.text, direction.source, target)
-        }
+        partialPending = event.card
     }
 
     private fun begin(effects: MutableList<Effect>) {
@@ -472,7 +470,15 @@ class ConversationSession(
      * 利用者が相手の言語を選んだときは、別の言語へ訳した発話も訳し直す。
      */
     private fun retarget(onlyUntranslated: Boolean) {
-        val partner = router.partner ?: return
+        val partner = router.partner
+        // 前の発話の確定で相手が分かったとき、次のカードにはすでに自分の原文が出ていることがある。
+        val live = listeningCards.lastOrNull()
+        val direction = live?.direction
+        if (live != null && live.open && direction?.mine == true && direction.target != partner) {
+            updateCard(live.card) { it.copy(direction = direction.copy(target = partner), translation = "") }
+            partialPending = live.card
+        }
+        if (partner == null) return
         val stale = turns.filter {
             it.direction.mine && it.direction.target != partner && (!onlyUntranslated || it.direction.target == null)
         }
@@ -569,24 +575,27 @@ class ConversationSession(
 
     /** 空いていれば、次の確定訳と途中訳を渡す。 */
     private fun dispatch(effects: MutableList<Effect>) {
-        if (finalRunning == null) {
-            finalQueue.removeFirstOrNull()?.let { next ->
-                finalRunning = next.id
-                effects += Effect.TranslateFinal(next.turn, next.target)
+        if (finalRunning != null) return
+        finalQueue.removeFirstOrNull()?.let { next ->
+            partialRunning?.let { request ->
+                // 開始前に取り消すと完了が届かないこともある。再開には新しい番号を振り、遅れて届く古い結果を無視する。
+                partialRunning = null
+                if (partialPending == null) partialPending = request.card
+                effects += Effect.CancelPartial(request.id)
             }
-        }
-        if (partialRunning != null) return
-        val request = partialPending ?: return
-        partialPending = null
-        // 確定訳が残っている間と、話し中でなくなったカードの途中の文字は訳さない（次の途中の文字を待つ）
-        if (finalRunning != null || finalQueue.isNotEmpty() || listeningCards.none { it.card == request.card && it.open }) return
-        // 音声認識が確定を書き起こしている間は始めない。最新の1件を持っておき、空いたら渡す
-        if (recognitionBusy) {
-            partialPending = request
+            finalRunning = next.id
+            effects += Effect.TranslateFinal(next.turn, next.target, translationCache)
             return
         }
+        if (partialRunning != null || recognitionBusy || phase != Phase.LISTENING) return
+        val id = partialPending ?: return
+        partialPending = null
+        val card = listeningCards.firstOrNull { it.card == id && it.open && it.text.isNotEmpty() } ?: return
+        val direction = card.direction ?: return
+        val target = direction.target ?: return
+        val request = PartialRequest(nextRequestId++, id, direction)
         partialRunning = request
-        effects += Effect.TranslatePartial(request.id, request.text, request.source, request.target)
+        effects += Effect.TranslatePartial(request.id, card.text, direction.source, target, translationCache)
     }
 
     private fun updateTurn(id: Long, change: (Turn) -> Turn) {

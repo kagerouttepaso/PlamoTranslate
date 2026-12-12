@@ -1,6 +1,7 @@
 package app.plamotranslate
 
 import android.content.Context
+import android.content.SharedPreferences
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -39,8 +40,8 @@ import app.plamotranslate.pipeline.speech.SpeechModel
  * 音声認識モデルの設定（2026-11-15、作者の要望「音声入力のモデルを、翻訳モデルのように事前の設定で切り替えたい」）。
  * 会話翻訳とテキスト翻訳の音声入力が、ここで選んだモデルで聞く。会話翻訳で選べる言語は、選んだモデルの言語になる。
  */
-class RecognitionPreferences(context: Context) : TranscriptionTuner.Store {
-    private val prefs = context.getSharedPreferences("recognition", Context.MODE_PRIVATE)
+class RecognitionPreferences internal constructor(private val prefs: SharedPreferences) : TranscriptionTuner.Store {
+    constructor(context: Context) : this(context.getSharedPreferences("recognition", Context.MODE_PRIVATE))
 
     var transcriptionPreference: TranscriptionPreference
         get() = TranscriptionPreference.entries.firstOrNull { it.name == prefs.getString("asr.preference", null) } ?: TranscriptionPreference.AUTO
@@ -68,14 +69,28 @@ class RecognitionPreferences(context: Context) : TranscriptionTuner.Store {
 
     // ---- 調整（設定の詳細設定で変える。docs/設計/会話翻訳.md「認識の段と CPU の割り当て」） ----
 
-    /** 書き起こしのスレッド数（0はモデルの既定）。 */
-    var transcribeThreads: Int
-        get() = prefs.getInt("transcribeThreads", 0)
-        set(value) = prefs.edit().putInt("transcribeThreads", value).apply()
+    init {
+        // 旧版の共通値は、更新後に初めて設定を読んだ時点で選択中のモデルだけに引き継ぐ。
+        synchronized(prefs) {
+            val old = listOf(TRANSCRIBE, IDENTIFY).filter(prefs::contains)
+            if (old.isNotEmpty()) {
+                val selected = model
+                val editor = prefs.edit()
+                for (key in old) {
+                    val target = "$key.${selected.name}"
+                    if (!prefs.contains(target)) editor.putInt(target, prefs.getInt(key, 0))
+                    editor.remove(key)
+                }
+                editor.apply()
+            }
+        }
+    }
 
-    var identifyThreads: Int
-        get() = prefs.getInt("identifyThreads", AsrTuning.DEFAULT_IDENTIFY_THREADS)
-        set(value) = prefs.edit().putInt("identifyThreads", value).apply()
+    fun setTranscribeThreads(model: SpeechModel, count: Int) =
+        prefs.edit().putInt("$TRANSCRIBE.${model.name}", count).apply()
+
+    fun setIdentifyThreads(model: SpeechModel, count: Int) =
+        prefs.edit().putInt("$IDENTIFY.${model.name}", count).apply()
 
     /** カードの言語を決める長さ（秒）。 */
     var cardLanguageSeconds: Float
@@ -90,13 +105,17 @@ class RecognitionPreferences(context: Context) : TranscriptionTuner.Store {
         get() = prefs.getFloat("vadMinSpeechSeconds", DEFAULT_TUNING.vadMinSpeechSeconds)
         set(value) = prefs.edit().putFloat("vadMinSpeechSeconds", value).apply()
 
+    /** 画面を開いた後で選択が変わった場合も、実際に読み込むモデルのスレッド数を使う。 */
+    fun asrTuning(model: SpeechModel) = AsrTuning(
+        prefs.getInt("$TRANSCRIBE.${model.name}", DEFAULT_TUNING.transcribeThreads),
+        prefs.getInt("$IDENTIFY.${model.name}", DEFAULT_TUNING.identifyThreads),
+        vadThreshold, vadMinSpeechSeconds,
+    )
 
-    val asrTuning: AsrTuning
-        get() = AsrTuning(transcribeThreads, identifyThreads, vadThreshold, vadMinSpeechSeconds)
-
-    /** 調整の値を既定に戻す（モデルの選択は残す）。 */
-    fun resetTuning() {
-        prefs.edit().apply { TUNING_KEYS.forEach(::remove) }.apply()
+    /** このモデルのスレッド数と、全モデル共通の判定条件を既定に戻す。 */
+    fun resetTuning(model: SpeechModel) {
+        prefs.edit().remove("$TRANSCRIBE.${model.name}").remove("$IDENTIFY.${model.name}")
+            .remove("cardLanguageSeconds").remove("vadThreshold").remove("vadMinSpeechSeconds").apply()
     }
 
     /** 用途の区切り方に、調整の値を入れたもの。 */
@@ -105,9 +124,8 @@ class RecognitionPreferences(context: Context) : TranscriptionTuner.Store {
     private companion object {
         val DEFAULT_PROFILE = SegmentationProfile.CONVERSATION
         val DEFAULT_TUNING = AsrTuning()
-        val TUNING_KEYS = listOf(
-            "transcribeThreads", "identifyThreads", "cardLanguageSeconds", "vadThreshold", "vadMinSpeechSeconds",
-        )
+        const val TRANSCRIBE = "transcribeThreads"
+        const val IDENTIFY = "identifyThreads"
     }
 }
 

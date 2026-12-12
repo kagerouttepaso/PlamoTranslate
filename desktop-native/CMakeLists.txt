@@ -32,6 +32,7 @@ get_filename_component(REPO_ROOT "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 add_subdirectory("${REPO_ROOT}/third_party/llama.cpp" build-llama)
 
 set(llm_src "${REPO_ROOT}/core-llm/src/main/cpp")
+include("${llm_src}/mtmd_threads.cmake")
 add_library(plamo-llm SHARED "${llm_src}/plamo_llm.cpp" "${llm_src}/qwen_audio.cpp" display_driver.cpp)
 target_include_directories(plamo-llm PRIVATE ${JNI_INCLUDE_DIRS})
 target_compile_options(plamo-llm PRIVATE /utf-8)

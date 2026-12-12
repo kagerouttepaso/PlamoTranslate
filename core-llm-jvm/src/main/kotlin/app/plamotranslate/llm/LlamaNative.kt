@@ -32,7 +32,7 @@ internal object LlamaNative {
     /** 読み込んだCPUバックエンドのファイル名（libggml-cpu-*.so）。GPUの端末で自動選択したときは空。 */
     external fun nativeCpuBackend(): String
 
-    /** Windows 専用。許された論理 CPU の番号と EfficiencyClass の組。取得できなければ null。 */
+    /** Windows 専用。許された論理 CPU の番号、EfficiencyClass、物理コアの識別子。取得できなければ null。 */
     external fun nativeWindowsCoreClasses(): IntArray?
 
     /** 失敗したら 0 を返す。 */
@@ -42,10 +42,10 @@ internal object LlamaNative {
     ): Long
     external fun nativeFree(handle: Long)
 
-    external fun nativeLoadAudio(model: String, projector: String, gpu: Boolean, encoderThreads: Int, batchThreads: Int, generationThreads: Int): Long
+    external fun nativeLoadAudio(model: String, projector: String, gpu: Boolean, threads: Int): Long
     external fun nativeNewAudioRequest(): java.nio.ByteBuffer
     external fun nativeCancel(request: java.nio.ByteBuffer)
-    external fun nativeTranscribe(handle: Long, request: java.nio.ByteBuffer, samples: FloatArray, language: String): ByteArray?
+    external fun nativeTranscribe(handle: Long, request: java.nio.ByteBuffer, samples: FloatArray, language: String, threads: Int): ByteArray?
     external fun nativeFreeAudio(handle: Long)
     external fun nativeLoadCohere(path: String, threads: Int): Long
     external fun nativeTranscribeCohere(handle: Long, request: java.nio.ByteBuffer, samples: FloatArray, language: String, threads: Int): ByteArray?
@@ -62,8 +62,8 @@ internal object LlamaNative {
         /** 訳文の続き（UTF-8、文字の途中で切れない）。0＝続ける、1＝この依頼だけ止める、2＝全部止める。 */
         fun onToken(id: Int, utf8: ByteArray): Int
 
-        /** 依頼の生成が終わった。ここで次の依頼を足してよい。 */
-        fun onFinished(id: Int)
+        /** 終端に達したときだけ [complete]。上限到達と呼び手による打ち切りでは false。 */
+        fun onFinished(id: Int, complete: Boolean)
 
         /** トークンに分けられなかったか、シーケンス1本分のコンテキストに入らないので訳さなかった。 */
         fun onTooLong(id: Int)

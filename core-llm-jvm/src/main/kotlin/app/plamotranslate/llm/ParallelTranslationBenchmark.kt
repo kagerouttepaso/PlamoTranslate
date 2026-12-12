@@ -14,6 +14,7 @@ object ParallelTranslationBenchmark {
         // 決まった依頼を一度ずつ出すだけの出し手
         fun source() = object : JobSource {
             private var i = 0
+            override fun hasPending() = i < requests.size
             override fun next() = requests.getOrNull(i)?.let { (i to it).also { i++ } }
             override fun onText(id: Int, text: String) = false
             override fun onFinished(id: Int) = Unit

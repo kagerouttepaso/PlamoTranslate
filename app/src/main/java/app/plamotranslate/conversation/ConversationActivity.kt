@@ -44,11 +44,14 @@ import androidx.compose.ui.Alignment
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import app.plamotranslate.AdvancedPreferences
 import app.plamotranslate.ComputeMonitor
 import app.plamotranslate.AppTheme
 import app.plamotranslate.ReadAloud
 import app.plamotranslate.llm.Language
+import app.plamotranslate.pipeline.speech.SpeechModel
 import kotlinx.coroutines.flow.drop
 
 /**
@@ -58,7 +61,13 @@ import kotlinx.coroutines.flow.drop
  * 会話中は画面を点けたままにする。
  */
 class ConversationActivity : ComponentActivity() {
-    private val vm: ConversationViewModel by viewModels()
+    private val vm: ConversationViewModel by viewModels {
+        // 同じ録音をモデル別に比較する。通常の起動と保存してある選択には影響させない。
+        val replayModel = if (isDebuggable() && intent.getStringExtra(EXTRA_WAV) != null) {
+            intent.getStringExtra("asr")?.let { name -> SpeechModel.entries.find { it.name == name } }
+        } else null
+        viewModelFactory { initializer { ConversationViewModel(application, replayModel) } }
+    }
     private var requestingMic = false
     private val micPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         requestingMic = false

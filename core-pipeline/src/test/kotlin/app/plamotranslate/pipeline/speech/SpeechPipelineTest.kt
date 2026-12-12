@@ -31,6 +31,49 @@ class SpeechPipelineTest {
         override fun close() = Unit
     }
 
+    /** 途中認識だけ、取り消されるまで終わらない認識器。 */
+    private class PendingPartial : SpeechRecognizer {
+        val entered = CompletableDeferred<Unit>()
+        val cancelled = CompletableDeferred<Unit>()
+        override fun recognize(samples: FloatArray) = error("言語を指定する")
+        override suspend fun transcribe(samples: FloatArray, language: String?, priority: RecognitionPriority): Recognition {
+            if (priority == RecognitionPriority.PARTIAL) {
+                entered.complete(Unit)
+                try { awaitCancellation() } finally { cancelled.complete(Unit) }
+            }
+            return Recognition("This is final.", language, source = LanguageSource.SPECIFIED)
+        }
+        override fun close() = Unit
+    }
+
+    @Test(timeout = 10000)
+    fun 文末の言語判定を待たず古い途中認識を止め確定だけを届ける() = runBlocking {
+        val recognizer = PendingPartial()
+        val identifier = object : LanguageIdentifier {
+            override fun scores(samples: FloatArray, candidates: Set<String>?) = mapOf("en" to 1f)
+            override suspend fun scores(samples: FloatArray, candidates: Set<String>?, priority: RecognitionPriority): Map<String, Float> {
+                if (priority == RecognitionPriority.PHRASE_LANGUAGE) recognizer.cancelled.await()
+                return scores(samples, candidates)
+            }
+            override fun close() = Unit
+        }
+        val end = FloatArray(9600)
+        val vad = object : VoiceActivity by LoudVad() {
+            override fun accept(samples: FloatArray) = VoiceSignal(samples.first() > 0f, samples === end)
+        }
+        val pipeline = SpeechPipeline(vad, recognizer, policy = SpeechModel.COHERE_NANO.recognition, identifier = identifier)
+        try {
+            val events = async(start = CoroutineStart.UNDISPATCHED) { pipeline.events.takeWhile { it != SpeechEvent.Flushed }.toList() }
+            pipeline.accept(FloatArray(32000) { 0.5f })
+            recognizer.entered.await()
+            pipeline.accept(end)
+            recognizer.cancelled.await()
+            repeat(25) { pipeline.accept(FloatArray(1600)) }
+            pipeline.flush()
+            assertEquals("This is final.", events.await().filterIsInstance<SpeechEvent.CardFinished>().single().utterance?.text)
+        } finally { pipeline.close() }
+    }
+
     @Test(timeout = 10000)
     fun `閉じたカードの途中認識を中断して二枚の確定を順番どおり一度ずつ届ける`() {
         val events = interruptAndSpeakAgain(SpeechPipeline::cut)
@@ -48,28 +91,16 @@ class SpeechPipelineTest {
     }
 
     private fun interruptAndSpeakAgain(interrupt: (SpeechPipeline) -> Unit) = runBlocking {
-        val entered = CompletableDeferred<Unit>()
-        val cancelled = CompletableDeferred<Unit>()
-        val recognizer = object : SpeechRecognizer {
-            override fun recognize(samples: FloatArray) = error("言語を指定する")
-            override suspend fun transcribe(samples: FloatArray, language: String?, priority: RecognitionPriority): Recognition {
-                if (priority == RecognitionPriority.PARTIAL) {
-                    entered.complete(Unit)
-                    try { awaitCancellation() } finally { cancelled.complete(Unit) }
-                }
-                return Recognition("This is final.", language, source = LanguageSource.SPECIFIED)
-            }
-            override fun close() = Unit
-        }
-        val pipeline = SpeechPipeline(LoudVad(), recognizer, heavy = true)
+        val recognizer = PendingPartial()
+        val pipeline = SpeechPipeline(LoudVad(), recognizer, policy = SpeechModel.COHERE_NANO.recognition)
         pipeline.languages = SpeechLanguages(specified = "en")
         try {
             val events = async(start = CoroutineStart.UNDISPATCHED) { pipeline.events.takeWhile { it != SpeechEvent.Flushed }.toList() }
             fun speak() = repeat(30) { pipeline.accept(FloatArray(1600) { 0.5f }) }
             speak()
-            entered.await()
+            recognizer.entered.await()
             interrupt(pipeline)
-            cancelled.await()
+            recognizer.cancelled.await()
             speak()
             pipeline.flush()
             val observed = events.await()

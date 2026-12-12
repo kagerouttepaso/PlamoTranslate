@@ -92,7 +92,7 @@ class TranslationStream(
     /** チャンクの原文 → 訳している途中の訳。 */
     private val current = HashMap<String, StringBuilder>()
 
-    /** チャンクの原文 → 確定した訳（今の [generation] の間）。 */
+    /** チャンクの原文 → 文の組み立てに使う訳。最後の文が確定するか取り消されたら外す。 */
     private val finals = HashMap<String, String>()
     private val pieceTokens = HashMap<String, Int>()
     private val queue = ArrayDeque<Piece>()
@@ -156,17 +156,22 @@ class TranslationStream(
     fun cancel(ids: Collection<Long>) = synchronized(lock) {
         val set = ids.toHashSet()
         inbox.removeAll { it.segment.id in set }
-        for (id in set) {
-            val seg = segments.remove(id) ?: continue
-            for (p in seg.pieces.distinct()) {
-                val w = waiting[p] ?: continue
-                w.remove(id)
-                if (w.isEmpty()) {
-                    waiting.remove(p)
-                    if (p !in finals) {
-                        queue.removeAll { it.text == p }
-                        queued.remove(p)
-                    }
+        for (id in set) removeSegment(id)
+    }
+
+    /** 組み立て用の訳は参照中の文だけに持つ。後から来る依頼には、完訳を収めたキャッシュを使う。 */
+    private fun removeSegment(id: Long) {
+        val seg = segments.remove(id) ?: return
+        for (p in seg.pieces.distinct()) {
+            val w = waiting[p] ?: continue
+            w.remove(id)
+            if (w.isEmpty()) {
+                waiting.remove(p)
+                current.remove(p)
+                pieceTokens.remove(p)
+                if (finals.remove(p) == null) {
+                    queue.removeAll { it.text == p }
+                    queued.remove(p)
                 }
             }
         }
@@ -322,10 +327,13 @@ class TranslationStream(
 
     /** チャンク [p] の訳が確定した。待っている文へ知らせる。[lock] の中で呼ぶ。 */
     private fun pieceFinal(p: String, text: String, fromEngine: Boolean) {
-        finals[p] = text
-        current[p] = StringBuilder(text)
         queued.remove(p)
-        val ids = waiting[p]?.toList() ?: return
+        current.remove(p)
+        val ids = waiting[p]?.toList() ?: run {
+            pieceTokens.remove(p)
+            return
+        }
+        finals[p] = text
         for (id in ids) {
             val seg = segments[id] ?: continue
             if (fromEngine) seg.fromEngine = true
@@ -350,12 +358,7 @@ class TranslationStream(
                 computeWaitMillis = seg.computeWaitNanos / 1_000_000,
             ),
         )
-        segments.remove(id)
-        for (p in seg.pieces.distinct()) {
-            val w = waiting[p] ?: continue
-            w.remove(id)
-            if (w.isEmpty()) waiting.remove(p)
-        }
+        removeSegment(id)
         return true
     }
 
@@ -399,14 +402,7 @@ class TranslationStream(
     /** 頼まれていた文を全部失敗にする。 */
     private fun fail(message: String) = synchronized(lock) {
         (segments.keys + inbox.map { it.segment.id }).distinct().forEach { emit(SegmentUpdate.Failed(it, message)) }
-        generation++
-        inbox.clear()
-        segments.clear()
-        waiting.clear()
-        current.clear()
-        queue.clear()
-        queued.clear()
-        tooLong.clear()
+        clear()
     }
 
     /** 実行で訳し終えたチャンクを、永続キャッシュ [stored]（キャッシュと、訳し始める前の世代）へまとめて書く。 */
@@ -427,6 +423,8 @@ class TranslationStream(
 
     /** エンジンへ依頼を出す口。推論のスレッドから呼ばれる。 */
     private val source = object : JobSource {
+        override fun hasPending() = synchronized(lock) { inbox.isNotEmpty() || queue.isNotEmpty() }
+
         override fun next(): Pair<Int, TranslationRequest>? = synchronized(lock) {
             // 訳している間に頼まれた文：メモリのキャッシュだけ見て並べる
             if (inbox.isNotEmpty()) enqueue(drainInbox(), emptyMap())
@@ -464,12 +462,15 @@ class TranslationStream(
             job.cut > 0
         }
 
-        override fun onFinished(id: Int): Unit = synchronized(lock) {
+        override fun onFinished(id: Int) = finish(id, complete = true)
+        override fun onTruncated(id: Int) = finish(id, complete = false)
+
+        private fun finish(id: Int, complete: Boolean): Unit = synchronized(lock) {
             val job = jobs.remove(id) ?: return
             if (job.generation != generation) return
             val output = if (job.cut > 0) job.output.substring(0, job.cut) else job.output.toString()
             val outcome = if (job.pieces[0].batch == null) core.finish(job.pieces, output, options.target)
-                else PlannedBatch.finish(job.pieces, output, options.target, job.cut > 0)
+                else PlannedBatch.finish(job.pieces, output, options.target, !complete || job.cut > 0)
             job.pieces.forEach { pieceTokens[it.text] = (pieceTokens[it.text] ?: 0) + job.tokens / job.pieces.size }
             for (p in outcome.retry.asReversed()) {
                 if (waiting[p] == null) {
@@ -484,8 +485,10 @@ class TranslationStream(
             }
             for ((p, t) in outcome.finals) {
                 piecesTranslated++
-                cache.put(cacheScope, p, t, origin.quality)
-                if (persistent != null && t.isNotEmpty() && !TranslationChecks.copied(p, t)) toStore[p] = t
+                if (complete && job.cut == 0 && t.isNotEmpty()) {
+                    cache.put(cacheScope, p, t, origin.quality)
+                    if (persistent != null && !TranslationChecks.copied(p, t)) toStore[p] = t
+                }
                 pieceFinal(p, t, fromEngine = true)
             }
         }

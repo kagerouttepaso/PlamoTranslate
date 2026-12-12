@@ -5,6 +5,11 @@ import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import android.content.Intent
 import android.widget.Toast
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * 会話ログの書き出し（操作の欄の「ログ」）。共有はほかのアプリ（メモ、メール、議事録を作るアプリなど）へテキストで送り、
@@ -16,15 +21,25 @@ internal class ConversationLogExport(
     private val turns: () -> List<Turn>,
 ) {
     /** 保存先を選んでもらってから書くので、その間ログの中身を持っておく。 */
-    private var pending = ""
+    private var pending = emptyList<Turn>()
     private val createDocument = activity.registerForActivityResult(ActivityResultContracts.CreateDocument("text/markdown")) { uri ->
+        val snapshot = pending
+        pending = emptyList()
         if (uri == null) return@registerForActivityResult
-        runCatching {
-            activity.contentResolver.openOutputStream(uri)!!.use { it.write(pending.toByteArray(Charsets.UTF_8)) }
-        }.onSuccess {
-            Toast.makeText(activity, "会話ログを保存しました", Toast.LENGTH_SHORT).show()
-        }.onFailure {
-            Toast.makeText(activity, "保存できませんでした：${it.message}", Toast.LENGTH_LONG).show()
+        activity.lifecycleScope.launch {
+            val message = try {
+                check(snapshot.isNotEmpty()) { "会話ログをもう一度選んでください" }
+                withContext(Dispatchers.IO) {
+                    val bytes = ConversationLog.format(snapshot).toByteArray(Charsets.UTF_8)
+                    checkNotNull(activity.contentResolver.openOutputStream(uri)).use { it.write(bytes) }
+                }
+                "会話ログを保存しました"
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                "保存できませんでした：${e.message}"
+            }
+            Toast.makeText(activity, message, Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -32,18 +47,21 @@ internal class ConversationLogExport(
     fun share() {
         val turns = turns()
         if (turns.isEmpty()) return
-        val send = Intent(Intent.ACTION_SEND)
-            .setType("text/plain")
-            .putExtra(Intent.EXTRA_SUBJECT, ConversationLog.fileName(turns).removeSuffix(".md"))
-            .putExtra(Intent.EXTRA_TEXT, ConversationLog.format(turns))
-        activity.startActivity(Intent.createChooser(send, "会話ログを送る"))
+        activity.lifecycleScope.launch {
+            val text = withContext(Dispatchers.Default) { ConversationLog.format(turns) }
+            val send = Intent(Intent.ACTION_SEND)
+                .setType("text/plain")
+                .putExtra(Intent.EXTRA_SUBJECT, ConversationLog.fileName(turns).removeSuffix(".md"))
+                .putExtra(Intent.EXTRA_TEXT, text)
+            activity.startActivity(Intent.createChooser(send, "会話ログを送る"))
+        }
     }
 
     /** 保存先を選んでもらい、Markdownのファイルとして書く。 */
     fun save() {
         val turns = turns()
         if (turns.isEmpty()) return
-        pending = ConversationLog.format(turns)
+        pending = turns
         createDocument.launch(ConversationLog.fileName(turns))
     }
 }

@@ -54,8 +54,7 @@ class SpeechSegmenter(
     /** 書き起こさずにスコアを出せる認識器か（[LanguageIdentifier]）。出せればスコアは識別のワーカーに回す。 */
     identifies: Boolean,
     private val profile: SegmentationProfile = SegmentationProfile.CONVERSATION,
-    /** 書き起こしの重いモデルか（[SpeechModel.heavy]）。声の始まりより前を渡さず、途中結果の間隔を詰める。 */
-    heavy: Boolean = false,
+    private val policy: RecognitionPolicy = SpeechModel.DEFAULT.recognition,
     private val emit: (SpeechEvent) -> Unit,
     submit: (RecognitionJob) -> Unit,
     private val trace: (() -> String) -> Unit = {},
@@ -64,9 +63,8 @@ class SpeechSegmenter(
     private val retain: (Long, FloatArray) -> Unit = { _, _ -> },
     /** ジョブの番号の採番（同じエンジンの中でほかにジョブを出す部品と同じものを渡す）。 */
     jobIds: JobIds = JobIds(),
-    private val judgesFinalTranscript: Boolean = false,
 ) {
-    private val requests = RecognitionRequests(identifies, heavy, submit, clock, jobIds, judgesFinalTranscript)
+    private val requests = RecognitionRequests(identifies, policy, submit, clock, jobIds)
 
     private val prerollSamples = (profile.prerollSeconds * SAMPLE_RATE).toInt()
     private val splitAfterSamples = (profile.splitAfterSeconds * SAMPLE_RATE).toInt()
@@ -276,7 +274,6 @@ class SpeechSegmenter(
         bufferStart = 0
         speechStart = 0
         handoff.reset()
-        requests.resetPacing()
         startSpeech()
     }
 
@@ -310,7 +307,8 @@ class SpeechSegmenter(
         lastPartialStart = 0
     }
 
-    private fun openCard(): Card = Card(nextCard++, bufferStart, minTurnSamples, languages.specified, judgesFinalTranscript).also {
+    private fun openCard(): Card = Card(nextCard++, bufferStart, minTurnSamples, languages.specified, policy.verifiesFinalLanguage).also {
+        requests.beginCard(it.id)
         events.opened(it.id)
         open = it
         emit(SpeechEvent.CardOpened(it.id))
@@ -353,7 +351,7 @@ class SpeechSegmenter(
      * 閉じると決めたカードでは区切らない（確定を待たせない）。
      */
     private fun judgePhrase(card: Card, phrase: Phrase, judged: String?, recognition: Recognition?) {
-        if (follow(card, card.track.phrase(phrase.from, phrase.end, judged), phrase)) return
+        if (follow(card, card.track.phrase(phrase.from, phrase.end, judged), phrase, recognition)) return
         phrase.lang = card.lang ?: fallbackLang(card)
         transcribePhrase(card, phrase, recognition)
     }
@@ -410,13 +408,14 @@ class SpeechSegmenter(
      * 文の全体の判定（[phrase] の文）からだけ来る。決めた話し手を文に持たせて次のカードへ渡す（同じ音声をもう一度判定しない）。
      * 区切ったら true（文は次のカードで書き起こす）。
      */
-    private fun follow(card: Card, verdict: SpeakerTrack.Verdict, phrase: Phrase? = null): Boolean {
+    private fun follow(card: Card, verdict: SpeakerTrack.Verdict, phrase: Phrase? = null, recognition: Recognition? = null): Boolean {
         when (verdict) {
             is SpeakerTrack.Verdict.Assign -> langChanged(card)
             is SpeakerTrack.Verdict.Seek -> findSeam(card, verdict)
             is SpeakerTrack.Verdict.Cut -> {
                 phrase?.lang = verdict.lang
-                cutAt(rel(verdict.at), "話し手の交代（文：${card.lang}→${verdict.lang}）", lang = verdict.lang, sure = true)
+                cutAt(rel(verdict.at), "話し手の交代（文：${card.lang}→${verdict.lang}）", lang = verdict.lang,
+                    sure = true, openingRecognition = recognition)
                 return true
             }
             SpeakerTrack.Verdict.Keep -> Unit
@@ -492,10 +491,10 @@ class SpeechSegmenter(
      * 区切る位置から始まる文は、決めた話し手をそのまま使う。文を移してから次のカードの言語を決める（言語が決まると途中結果を
      * 頼むので、先に決めると、移す文を含む音声を途中結果として書き起こし、文を足した時点で捨てることになる）。
      */
-    private fun cutAt(at: Int, reason: String, lang: String? = null, sure: Boolean = false) {
+    private fun cutAt(at: Int, reason: String, lang: String? = null, sure: Boolean = false, openingRecognition: Recognition? = null) {
         val card = open ?: return
         val cutAbs = abs(at)
-        val moved = card.text.phrases.filter { it.end > cutAbs }.map { p -> p.end to p.lang?.takeIf { p.from >= cutAbs } }
+        val moved = card.text.phrases.filter { it.end > cutAbs }
         close(card, at, reason, restEnd = at)
         handoff.ended(card.lang)
         buffer.take(at)
@@ -504,8 +503,14 @@ class SpeechSegmenter(
         lastPhraseEnd = if (lastPhraseEnd > at) lastPhraseEnd - at else -1
         resetCardState()
         val next = openCard()
-        moved.forEach { (end, known) -> phraseEnded(next, rel(end), known) }
+        // 文全体の判定で得た本文は、その文を丸ごと移すときだけ使える。区間の途中で切ったら書き起こし直す。
+        val opening = moved.firstOrNull()?.takeIf { it.from == cutAbs && openingRecognition != null }
+        moved.forEach { phrase ->
+            if (phrase === opening) next.text.add(phrase)
+            else phraseEnded(next, rel(phrase.end), phrase.lang?.takeIf { phrase.from >= cutAbs })
+        }
         if (lang != null) setCardLang(next, lang, sure)
+        if (opening != null) transcribePhrase(next, opening, openingRecognition)
     }
 
     /**
@@ -558,7 +563,7 @@ class SpeechSegmenter(
         val result = card.text.final() ?: return
         val r = result.joined
         val label = if (card.fixedLanguage == null) card.track.finalLabel(closing.end, result, card.text.finalOpening, languages) else null
-        val lang = card.fixedLanguage ?: label?.lang ?: r.lang.takeUnless { judgesFinalTranscript }
+        val lang = policy.finalLanguage(card.fixedLanguage, label?.lang, r.lang)
         val waitedMs = (clock() - closing.startedAt) / 1_000_000
         if (label != null && label.lang != card.lang) {
             trace { "カードの表示の言語 ${label.lang}（書き起こしの言語。区間と文の全体では ${card.lang}）" }
@@ -680,6 +685,14 @@ class SpeechSegmenter(
         paced: Boolean = false,
         then: (Map<String, Float>?, Recognition?) -> Unit,
     ) {
+        // 話し手の判定に使わないスコアだけを省く。区間や先行の文が未決なら従来の順で判定する。
+        if (priority == RecognitionPriority.PHRASE_LANGUAGE && !requests.scoresIncludeTranscript &&
+            !card.watchPending && !card.seamPending && !card.track.needsPhraseScore(from, to) &&
+            card.text.phrases.none { it.end <= from && it.recognition == null }
+        ) {
+            then(null, null)
+            return
+        }
         val start = rel(from).coerceAtLeast(0)
         val end = rel(to).coerceAtMost(buffer.size)
         if (end - start < MIN_PARTIAL_SAMPLES) {

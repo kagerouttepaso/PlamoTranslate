@@ -1,106 +1,74 @@
 package app.plamotranslate.llm
 
 import app.plamotranslate.pipeline.compute.ComputeResources
+import app.plamotranslate.pipeline.compute.ThreadBenchmark
 import app.plamotranslate.pipeline.diagnostics.InferenceTarget
+import app.plamotranslate.pipeline.models.SharedModelCatalog
 import app.plamotranslate.pipeline.speech.LanguageSource
 import app.plamotranslate.pipeline.speech.Recognition
 import app.plamotranslate.pipeline.speech.RecognitionPriority
 import app.plamotranslate.pipeline.speech.SpeechRecognizer
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.job
+import app.plamotranslate.pipeline.speech.SpeechTrialAudio
+import app.plamotranslate.pipeline.speech.SpeechThreads
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import java.io.File
-import kotlin.coroutines.resume
+import kotlin.system.measureNanoTime
 
 /** CPU の貸出数を推論ごとに設定する。同じ重みを保持したままスレッド数を変えられる。 */
 class CohereAudioRecognizer internal constructor(
-    private var handle: Long,
-    override val cpuThreads: Int,
-    private val freeHandle: (Long) -> Unit = { h -> LlamaRuntime.process.native { LlamaNative.nativeFreeCohere(h) } },
-    private val compute: ComputeResources = ProcessCompute,
+    handle: Long,
+    threads: Int,
+    freeHandle: (Long) -> Unit = { h -> LlamaRuntime.process.native { LlamaNative.nativeFreeCohere(h) } },
+    compute: ComputeResources = ProcessCompute,
+    private val plan: SpeechThreads = SpeechThreads(),
 ) : SpeechRecognizer {
     override fun recognize(samples: FloatArray) = recognizeAs(samples, null)
     override fun recognizeAs(samples: FloatArray, language: String?) = runBlocking {
         transcribe(samples, language, RecognitionPriority.PARTIAL)
     }
 
-    private val execution = Mutex()
-    private val requests = mutableSetOf<Job>()
-    private var closing = false
-    internal var ownsModelSlot = false
+    private val session = GgufAudioSession(compute, false, threads, handle, freeHandle)
+    override val cpuThreads get() = session.cpuThreads
 
-    override suspend fun transcribe(samples: FloatArray, language: String?, priority: RecognitionPriority): Recognition = coroutineScope {
-        val job = coroutineContext.job
-        synchronized(requests) {
-            check(!closing) { "認識器は閉じています" }
-            requests.add(job)
+    override suspend fun transcribe(samples: FloatArray, language: String?, priority: RecognitionPriority): Recognition {
+        val text = session.use(plan.work(priority)) { handle, count ->
+            if (samples.isEmpty()) "" else decode(handle, samples, language ?: "auto", count)
         }
-        try {
-            val text = if (samples.isEmpty()) "" else execution.withLock {
-                compute.borrow(false, cpuThreads, priority.work) { count, _ ->
-                    suspendCancellableCoroutine<ByteArray> { result ->
-                        check(handle != 0L) { "認識器は閉じています" }
-                        LlamaRuntime.process.native {
-                            val request = LlamaNative.nativeNewAudioRequest()
-                            result.invokeOnCancellation { LlamaNative.nativeCancel(request) }
-                            if (result.isActive) {
-                                val bytes = LlamaNative.nativeTranscribeCohere(handle, request, samples, language ?: "auto", count)
-                                if (bytes == null) result.cancel(CancellationException("書き起こしを取り消しました"))
-                                else result.resume(bytes)
-                            }
-                        }
-                    }.decodeToString()
-                }
-            }
-            Recognition(text, language, source = LanguageSource.SPECIFIED)
-        } finally {
-            synchronized(requests) { requests.remove(job) }
-        }
+        return Recognition(text, language, source = LanguageSource.SPECIFIED)
     }
 
-    @Synchronized override fun close() {
-        val active = synchronized(requests) {
-            if (closing) return
-            closing = true
-            requests.toList()
-        }
-        active.forEach { it.cancel() }
-        runBlocking { active.forEach { it.join() } }
-        if (handle != 0L) {
-            freeHandle(handle)
-            handle = 0
-        }
-        if (ownsModelSlot) GgufAudioModelSlot.unlock()
-    }
+    override fun close() = session.close()
 
     companion object {
         internal suspend fun <T> loadExclusive(create: suspend () -> Pair<CohereAudioRecognizer, T>): Pair<CohereAudioRecognizer, T> =
-            GgufAudioModelSlot.loadExclusive(create, { it.ownsModelSlot = true }, { it.close() })
+            GgufAudioModelSlot.loadExclusive(create, { it.session.ownsModelSlot = true }, { it.close() })
 
-        suspend fun load(file: File, nativeDir: String, variant: String, target: InferenceTarget, threads: Int): CohereAudioRecognizer =
-            loadExclusive { loadCandidate(file, nativeDir, variant, target, threads) to Unit }.first
+        private suspend fun decode(handle: Long, samples: FloatArray, language: String, count: Int) =
+            GgufAudioSession.decode { request ->
+                LlamaNative.nativeTranscribeCohere(handle, request, samples, language, count)
+            }
 
-        private suspend fun loadCandidate(file: File, nativeDir: String, variant: String, target: InferenceTarget, threads: Int): CohereAudioRecognizer {
-            val topology = ProcessCompute.availableTopology()
-            val requested = topology.candidates(threads).last()
-            var loaded: CohereAudioRecognizer? = null
+        suspend fun load(file: File, nativeDir: String, variant: String, target: InferenceTarget,
+                         threads: SpeechThreads, cacheDir: File): CohereAudioRecognizer = loadExclusive {
+            val requested = threads.transcriptionCandidates(ProcessCompute.availableTopology()).last()
+            val runtime = LlamaRuntime.process
+            var handle = 0L
             try {
-                return ProcessCompute.borrow(false, requested) { count, _ ->
-                    val runtime = LlamaRuntime.process
+                ProcessCompute.borrow(false, requested) { count, _ ->
                     runtime.initialize(nativeDir, variant, target.copy(requestGpu = false))
-                    runtime.native { CohereAudioRecognizer(LlamaNative.nativeLoadCohere(file.absolutePath, count), requested) }
-                        .also { loaded = it }
+                    handle = runtime.native { LlamaNative.nativeLoadCohere(file.absolutePath, count) }
                 }
+                // 試走は CPU の貸出を受けて呼ばれる。同じモデルでスレッド数だけを変える。
+                val version = "${SharedModelCatalog.cohereNano.sha256}/$variant/${SpeechTrialAudio.version}"
+                val benchmark = ThreadBenchmark(ThreadBenchmark.Purpose.Transcription, "Cohere", version, cacheDir) { n ->
+                    measureNanoTime { check(decode(handle, SpeechTrialAudio.samples, "en", n).isNotEmpty()) }
+                }
+                val selected = ProcessCompute.selectThreads(benchmark, threads.transcription, reserved = threads.reservedForIdentification)
+                CohereAudioRecognizer(handle, threads.requested(selected), plan = threads) to Unit
             } catch (failure: Throwable) {
-                // 貸出から戻るときに取り消された場合も、作成済みの認識器を解放する。
-                loaded?.close()
+                if (handle != 0L) runtime.native { LlamaNative.nativeFreeCohere(handle) }
                 throw failure
             }
-        }
+        }.first
     }
 }

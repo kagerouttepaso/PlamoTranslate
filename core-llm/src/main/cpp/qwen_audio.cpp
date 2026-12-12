@@ -1,4 +1,5 @@
 #include "mtmd-helper.h"
+#include "mtmd_threads.h"
 #include "llama_jni.h"
 #include <atomic>
 #include <memory>
@@ -69,11 +70,15 @@ void require(bool condition, const char *message) {
     if (!condition) throw std::runtime_error(message);
 }
 
-std::string transcribe(AudioModel &audio, AudioRequest &request, const std::vector<float> &samples, const std::string &language) {
+std::string transcribe(AudioModel &audio, AudioRequest &request, const std::vector<float> &samples, const std::string &language, int threads) {
     request.check();
+    require(threads > 0, "書き起こしのスレッド数が不正です");
     Evaluation evaluation(audio, request);
     auto decoder = audio.decoder.get();
     auto encoder = audio.encoder.get();
+    // 試走と本番で同じ重みを使い、音声の処理・一括評価・文字生成を今回の貸出数にそろえる。
+    plamo_mtmd_set_threads(encoder, threads);
+    llama_set_n_threads(decoder, threads, threads);
     auto vocab = llama_model_get_vocab(audio.model.get());
     std::string prompt = std::string("<|im_start|>system\n<|im_end|>\n<|im_start|>user\n") + mtmd_default_marker()
         + "<|im_end|>\n<|im_start|>assistant\n";
@@ -103,11 +108,13 @@ std::string transcribe(AudioModel &audio, AudioRequest &request, const std::vect
         request.check();
         require(status == 0, "音声入力の評価に失敗しました");
     }
-    Owner<llama_sampler, llama_sampler_free> sampler(llama_sampler_init_greedy());
+    const int n_vocab = llama_vocab_n_tokens(vocab);
     std::string result;
     while (position < static_cast<llama_pos>(llama_n_ctx(decoder))) {
         request.check();
-        auto token = llama_sampler_sample(sampler.get(), decoder, -1);
+        const float *logits = llama_get_logits_ith(decoder, -1);
+        require(logits != nullptr, "書き起こしの次の語の得点を取得できません");
+        auto token = greedy_token(logits, n_vocab);
         if (llama_vocab_is_eog(vocab, token)) return result;
         const bool first_token = result.empty();
         char local[256];
@@ -134,7 +141,7 @@ bool audio_request_cancelled(void *request) {
 }
 
 extern "C" JNIEXPORT jlong JNICALL Java_app_plamotranslate_llm_LlamaNative_nativeLoadAudio(
-    JNIEnv *env, jobject, jstring model_path, jstring projector_path, jboolean gpu, jint encoder_threads, jint batch_threads, jint generation_threads) {
+    JNIEnv *env, jobject, jstring model_path, jstring projector_path, jboolean gpu, jint threads) {
     try {
         auto audio = std::make_unique<AudioModel>();
         auto model_params = llama_model_default_params();
@@ -146,8 +153,8 @@ extern "C" JNIEXPORT jlong JNICALL Java_app_plamotranslate_llm_LlamaNative_nativ
         require(bool(audio->model), "音声モデルを読み込めません");
         auto context_params = llama_context_default_params();
         context_params.n_ctx = 2048;
-        context_params.n_threads = generation_threads;
-        context_params.n_threads_batch = batch_threads;
+        context_params.n_threads = threads;
+        context_params.n_threads_batch = threads;
         context_params.offload_kqv = context_params.op_offload = gpu;
         audio->decoder.reset(llama_init_from_model(audio->model.get(), context_params));
         require(bool(audio->decoder), "音声デコーダーを初期化できません");
@@ -158,7 +165,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_app_plamotranslate_llm_LlamaNative_nativ
         auto params = mtmd_context_params_default();
         params.use_gpu = gpu;
         params.device = devices[0];
-        params.n_threads = encoder_threads;
+        params.n_threads = threads;
         params.cb_eval = encoder_checkpoint;
         params.cb_eval_user_data = audio.get();
         audio->encoder.reset(mtmd_init_from_file(to_std_string(env, projector_path).c_str(), audio->model.get(), params));
@@ -187,13 +194,13 @@ extern "C" JNIEXPORT void JNICALL Java_app_plamotranslate_llm_LlamaNative_native
 }
 
 extern "C" JNIEXPORT jbyteArray JNICALL Java_app_plamotranslate_llm_LlamaNative_nativeTranscribe(
-    JNIEnv *env, jobject, jlong handle, jobject token, jfloatArray pcm, jstring language) {
+    JNIEnv *env, jobject, jlong handle, jobject token, jfloatArray pcm, jstring language, jint threads) {
     try {
         std::vector<float> samples(env->GetArrayLength(pcm));
         env->GetFloatArrayRegion(pcm, 0, samples.size(), samples.data());
         if (env->ExceptionCheck()) return nullptr;
         auto &request = *request_from(env, token);
-        auto result = transcribe(*reinterpret_cast<AudioModel *>(handle), request, samples, to_std_string(env, language));
+        auto result = transcribe(*reinterpret_cast<AudioModel *>(handle), request, samples, to_std_string(env, language), threads);
         request.check();
         auto bytes = env->NewByteArray(result.size());
         if (bytes) env->SetByteArrayRegion(bytes, 0, result.size(), reinterpret_cast<const jbyte *>(result.data()));

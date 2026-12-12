@@ -311,14 +311,61 @@ class ConversationSessionTest {
     }
 
     @Test
-    fun 確定訳が残っている間は途中訳を始めない() {
+    fun 確定訳が残っている間は途中訳を始めず空いたら更新がなくても最新だけを訳す() {
         val s = ConversationSession(PartnerMode.KOREAN)
         val id = s.handle(final("こんにちは")).filterIsInstance<Effect.TranslateFinal>().single().turn.id
         s.speak()
         assertTrue(s.handle(partial("元気")).none { it is Effect.TranslatePartial })
-        // 確定訳が終わっても、捨てた途中の文字は訳さない（次の途中の文字を待つ）
-        assertTrue(s.handle(Event.FinalDone(id, "안녕하세요", 300)).none { it is Effect.TranslatePartial })
-        assertEquals(1, s.handle(partial("元気です")).filterIsInstance<Effect.TranslatePartial>().size)
+        assertTrue(s.handle(partial("元気です")).isEmpty())
+        val next = s.handle(Event.FinalDone(id, "안녕하세요", 300)).filterIsInstance<Effect.TranslatePartial>()
+        assertEquals(listOf("元気です"), next.map { it.text })
+    }
+
+    @Test
+    fun 前の確定が割り込んだ途中訳を再開し遅れて届いた取消前の訳を無視する() {
+        val s = ConversationSession(PartnerMode.KOREAN)
+        s.speak()
+        val previous = card
+        s.handle(closed())
+        s.speak()
+        val interrupted = s.handle(partial("元気です")).filterIsInstance<Effect.TranslatePartial>().single()
+        val effects = s.handle(final("こんにちは", id = previous))
+        assertTrue(effects.contains(Effect.CancelPartial(interrupted.requestId)))
+        val id = effects.filterIsInstance<Effect.TranslateFinal>().single().turn.id
+        s.handle(Event.RecognitionBusy(true))
+        assertTrue(s.handle(Event.FinalDone(id, "안녕하세요", 300)).isEmpty())
+        val resumed = s.handle(Event.RecognitionBusy(false)).filterIsInstance<Effect.TranslatePartial>()
+        assertEquals(listOf("元気です"), resumed.map { it.text })
+        s.handle(Event.PartialDone(interrupted.requestId, "古い結果"))
+        assertEquals("", s.live?.translation)
+        s.handle(Event.PartialDone(resumed.single().requestId, "잘 지내요"))
+        assertEquals("잘 지내요", s.live?.translation)
+    }
+
+    @Test
+    fun 前の発話で相手の言語が決まったら待っていた自分の途中訳にも使う() {
+        val s = ConversationSession()
+        s.speak()
+        val previous = card
+        s.handle(closed())
+        s.speak()
+        s.handle(Event.RecognitionBusy(true))
+        assertTrue(s.handle(partial("お元気ですか")).isEmpty())
+        val turn = s.handle(final("Hello", "en", previous)).filterIsInstance<Effect.TranslateFinal>().single().turn
+        s.handle(Event.RecognitionBusy(false))
+        val resumed = s.handle(Event.FinalDone(turn.id, "こんにちは", 300)).filterIsInstance<Effect.TranslatePartial>()
+        assertEquals(listOf(Language.EN), resumed.map { it.target })
+        assertEquals(Language.EN, s.live?.direction?.target)
+    }
+
+    @Test
+    fun 確定訳の待ち時間に閉じたカードは再開しない() {
+        val s = ConversationSession(PartnerMode.KOREAN)
+        val id = s.handle(final("こんにちは")).filterIsInstance<Effect.TranslateFinal>().single().turn.id
+        s.speak()
+        s.handle(partial("元気です"))
+        s.handle(closed())
+        assertTrue(s.handle(Event.FinalDone(id, "안녕하세요", 300)).isEmpty())
     }
 
     @Test
@@ -453,9 +500,11 @@ class ConversationSessionTest {
         val s = ConversationSession(PartnerMode.KOREAN)
         s.speak()
         val r = s.handle(partial("こんに")).filterIsInstance<Effect.TranslatePartial>().single()
-        val id = s.handle(final("こんにちは")).filterIsInstance<Effect.TranslateFinal>().single().turn.id
+        s.handle(closed())
+        val id = s.handle(final("こんにちは", id = card)).filterIsInstance<Effect.TranslateFinal>().single().turn.id
         s.handle(Event.PartialDone(r.requestId, null))
         s.handle(Event.FinalDone(id, "안녕하세요", 300))
+        s.speak()
         assertEquals(listOf("元気"), s.handle(partial("元気")).filterIsInstance<Effect.TranslatePartial>().map { it.text })
     }
 

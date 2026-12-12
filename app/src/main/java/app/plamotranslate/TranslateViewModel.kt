@@ -153,16 +153,34 @@ class TranslateViewModel(private val app: Application) : AndroidViewModel(app) {
         stopVoice = true
     }
 
+    /** 背後の画面で GGUF の認識器を占有しない。聞き取った分は停止ボタンと同じく確定してから解放する。 */
+    fun releaseVoice() {
+        val job = voiceJob
+        if (_state.value.voice == VoiceState.Loading) job?.cancel() else stopVoice()
+        viewModelScope.launch {
+            job?.join()
+            if (voiceJob === job) {
+                asr?.close()
+                asr = null
+            }
+        }
+    }
+
     private suspend fun loadAsr(): SpeechEngine? {
         _state.update { it.copy(voice = VoiceState.Loading, error = null) }
         val tuning = RecognitionPreferences(app)
         val result = runCatching {
-            loadSpeechEngine(app, tuning.model, tuning.profile(SegmentationProfile.CONVERSATION), tuning.asrTuning)
+            val model = tuning.model
+            loadSpeechEngine(app, model, tuning.profile(SegmentationProfile.CONVERSATION), tuning.asrTuning(model))
         }
         _state.update { it.copy(voice = VoiceState.Idle) }
         return result.fold(
             { it.also { engine -> asr = engine } },
-            { e -> _state.update { it.copy(error = "音声認識を読み込めませんでした：${e.message}") }; null },
+            { e ->
+                if (e is CancellationException) throw e
+                _state.update { it.copy(error = "音声認識を読み込めませんでした：${e.message}") }
+                null
+            },
         )
     }
 

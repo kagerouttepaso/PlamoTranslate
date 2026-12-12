@@ -37,7 +37,7 @@ class SpeechPipeline(
     vad: VoiceActivity,
     private val recognizer: SpeechRecognizer,
     profile: SegmentationProfile = SegmentationProfile.CONVERSATION,
-    heavy: Boolean = false,
+    policy: RecognitionPolicy = SpeechModel.DEFAULT.recognition,
     trace: (() -> String) -> Unit = {},
     private val timing: (String) -> Unit = {},
     /** 書き起こし直しのために保持する確定した発話の数（[UtteranceRetention]）。0 なら保持しない。 */
@@ -62,7 +62,7 @@ class SpeechPipeline(
     }
 
     private val inbox = LinkedBlockingQueue<Input>()
-    private val runner = RecognitionRunner(recognizer, identifier)
+    private val runner = RecognitionRunner(recognizer, identifier, policy)
 
     private class Flight(val request: RecognitionRequest, val started: Long, var stoppedBy: RecognitionJob? = null, var stopTime: Long = 0) {
         val cancelled get() = stoppedBy != null
@@ -91,9 +91,8 @@ class SpeechPipeline(
     private val segmenter = SpeechSegmenter(
         vad,
         identifies = identifier != null,
-        judgesFinalTranscript = recognizer.judgesFinalTranscript,
         profile = profile,
-        heavy = heavy,
+        policy = policy,
         emit = { event ->
             if (event == SpeechEvent.Flushed) flushPending = false
             emit(event)
@@ -233,13 +232,15 @@ class SpeechPipeline(
 
     private fun enqueue(job: RecognitionJob) {
         // 同じワーカーで待つ依頼は、まだプロセスの貸出待ちに現れない。
-        val flight = running[job.lane]
-        if (flight != null) {
-            val active = flight.request.job.priority.work
-            if (!flight.cancelled && active.stop == StopMode.Cancel && job.priority.work.priority < active.priority) {
+        for ((lane, flight) in running) {
+            val current = flight.request.job
+            val active = current.priority.work
+            if (flight.cancelled || active.stop != StopMode.Cancel) continue
+            // 文末が来たら、別のワーカーが文の言語を判定している間に、古い途中認識を止めておく。
+            if (current.supersededBy(job) || lane == job.lane && job.priority.work.priority < active.priority) {
                 flight.stoppedBy = job
                 flight.stopTime = System.nanoTime()
-                workers.getValue(job.lane).cancel(flight.request.id)
+                workers.getValue(lane).cancel(flight.request.id)
             }
         }
         queue.submit(job)

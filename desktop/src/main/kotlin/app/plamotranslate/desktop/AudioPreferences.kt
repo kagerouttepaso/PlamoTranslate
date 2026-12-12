@@ -22,6 +22,17 @@ internal class AudioPreferences(
         val properties = read(selectionFile)
         val defaults = AudioSelection()
         val recognition = defaults.recognition
+        val model = DesktopSpeechModels.supported.find { it.name == properties.getProperty("recognitionModel") } ?: defaultRecognition()
+        val threads = DesktopSpeechModels.supported.associateWith { candidate ->
+            // 旧版の共通値は選択中のモデルだけに引き継ぎ、次の保存からモデルごとのキーにする。
+            fun count(key: String, range: IntRange): Int {
+                val value = properties.getProperty("$key.${candidate.name}")
+                    ?: if (candidate == model) properties.getProperty(key) else null
+                return value?.toIntOrNull()?.takeIf { it in range } ?: 0
+            }
+            RecognitionThreads(count("transcribeThreads", 0..16), count("identifyThreads", 0..8))
+        }
+        val selected = threads.getValue(model)
         return AudioSelection(
             source = AudioSource.entries.find { it.name == properties.getProperty("source") } ?: defaults.source,
             self = properties.language("self") ?: defaults.self,
@@ -29,13 +40,14 @@ internal class AudioPreferences(
             playbackFrom = properties.language("playbackFrom") ?: defaults.playbackFrom,
             playbackTo = properties.language("playbackTo") ?: defaults.playbackTo,
             recognition = recognition.copy(
-                model = DesktopSpeechModels.supported.find { it.name == properties.getProperty("recognitionModel") } ?: defaultRecognition(),
-                transcribeThreads = properties.getProperty("transcribeThreads")?.toIntOrNull()?.takeIf { it in 0..16 } ?: recognition.transcribeThreads,
-                identifyThreads = properties.getProperty("identifyThreads")?.toIntOrNull()?.takeIf { it in 1..8 } ?: recognition.identifyThreads,
+                model = model,
+                transcribeThreads = selected.transcribe,
+                identifyThreads = selected.identify,
                 cardLanguageSeconds = properties.number("cardLanguageSeconds")?.takeIf { it in 0.3f..3f } ?: recognition.cardLanguageSeconds,
                 vadThreshold = properties.number("vadThreshold")?.takeIf { it in 0.1f..0.9f } ?: recognition.vadThreshold,
                 vadMinSpeechSeconds = properties.number("vadMinSpeechSeconds")?.takeIf { it in 0.05f..1f } ?: recognition.vadMinSpeechSeconds,
             ),
+            otherThreads = threads - model,
         ).validLanguages()
     }
 
@@ -47,8 +59,10 @@ internal class AudioPreferences(
             setProperty("playbackFrom", selection.playbackFrom.code)
             setProperty("playbackTo", selection.playbackTo.code)
             setProperty("recognitionModel", selection.recognition.model.name)
-            setProperty("transcribeThreads", selection.recognition.transcribeThreads.toString())
-            setProperty("identifyThreads", selection.recognition.identifyThreads.toString())
+            for ((model, threads) in selection.otherThreads + (selection.recognition.model to selection.currentThreads)) {
+                setProperty("transcribeThreads.${model.name}", threads.transcribe.toString())
+                setProperty("identifyThreads.${model.name}", threads.identify.toString())
+            }
             setProperty("cardLanguageSeconds", selection.recognition.cardLanguageSeconds.toString())
             setProperty("vadThreshold", selection.recognition.vadThreshold.toString())
             setProperty("vadMinSpeechSeconds", selection.recognition.vadMinSpeechSeconds.toString())

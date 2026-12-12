@@ -153,12 +153,13 @@ class SpeakerTrack(
         runs.lastOrNull()?.refuted = true
     }
 
+    /** 保留する冒頭短文や、区間の判定がすでに確かな文は、文全体の多数決で話し手を変えない。 */
+    internal fun needsPhraseScore(from: Long, to: Long): Boolean =
+        !isShortOpening(from, to) && runs.none { it.establishedWithin(from, to) }
+
     /** [from]〜[to] の文の全体の話し手が [judged] と決まった（決められなければ null）。 */
     fun phrase(from: Long, to: Long, judged: String?): Verdict {
-        if (isShortOpening(from, to)) return Verdict.Keep
-        judged ?: return Verdict.Keep
-        // 文の中で区間が話し手を決めていれば、文の全体の多数決で上書きしない
-        if (runs.any { it.establishedWithin(from, to) }) return Verdict.Keep
+        if (judged == null || !needsPhraseScore(from, to)) return Verdict.Keep
         val current = lang
         if (current != null && sure && judged != current) {
             if (closed) return Verdict.Keep

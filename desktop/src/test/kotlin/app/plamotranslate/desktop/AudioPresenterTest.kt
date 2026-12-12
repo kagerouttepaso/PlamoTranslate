@@ -12,6 +12,7 @@ import app.plamotranslate.pipeline.speech.SpeechLanguages
 import app.plamotranslate.pipeline.speech.SpeechModel
 import app.plamotranslate.pipeline.speech.Utterance
 import app.plamotranslate.pipeline.translation.JobEngine
+import app.plamotranslate.pipeline.translation.MemoryCache
 import app.plamotranslate.pipeline.translation.JobSource
 import app.plamotranslate.pipeline.translation.ModelOrigin
 import app.plamotranslate.pipeline.translation.TranslationStream
@@ -29,6 +30,42 @@ import java.nio.file.Files
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class AudioPresenterTest {
+    @Test
+    fun `旧設定を選択中のモデルに引き継ぎ 別モデルの調整や初期化後も保持する`() = runTest {
+        val directory = Files.createTempDirectory("recognition-settings")
+        val file = directory.resolve("audio.properties")
+        val preferences = AudioPreferences(directory)
+        fun open() = AudioPresenter(
+            backgroundScope, FakeCapture(), { FakeSpeech() }, FakeTranslationEngine()::open,
+            initialSelection = preferences.loadSelection(), saveSelection = preferences::saveSelection,
+        )
+        try {
+            Files.writeString(file, "recognitionModel=QWEN3_ASR\ntranscribeThreads=6\nidentifyThreads=2\nvadThreshold=0.4\npartner=ko\n")
+            val qwen = DesktopRecognitionSettings(SpeechModel.QWEN3_ASR, transcribeThreads = 6, identifyThreads = 2, vadThreshold = 0.4f)
+            val sense = DesktopRecognitionSettings(SpeechModel.SENSE_VOICE, vadThreshold = 0.4f)
+            open().use { audio ->
+                assertEquals(qwen, audio.state.value.selection.recognition)
+                audio.setRecognition(qwen.copy(model = SpeechModel.SENSE_VOICE))
+                assertEquals(sense, audio.state.value.selection.recognition)
+                audio.setRecognition(sense.copy(transcribeThreads = 4))
+            }
+            open().use { audio ->
+                assertEquals(sense.copy(transcribeThreads = 4), audio.state.value.selection.recognition)
+                audio.usePreparedRecognition(SpeechModel.QWEN3_ASR)
+                assertEquals(qwen, audio.state.value.selection.recognition)
+                audio.setRecognition(DesktopRecognitionSettings(model = SpeechModel.QWEN3_ASR))
+                audio.usePreparedRecognition(SpeechModel.SENSE_VOICE)
+                assertEquals(DesktopRecognitionSettings(SpeechModel.SENSE_VOICE, transcribeThreads = 4), audio.state.value.selection.recognition)
+                assertEquals(Language.KO, audio.state.value.selection.partner)
+                audio.usePreparedRecognition(SpeechModel.QWEN3_ASR)
+                assertEquals(DesktopRecognitionSettings(model = SpeechModel.QWEN3_ASR), preferences.loadSelection().recognition)
+            }
+        } finally {
+            Files.deleteIfExists(file)
+            Files.deleteIfExists(directory)
+        }
+    }
+
     @Test
     fun `停止中に画面を離れると認識器を閉じ 開き直すと準備する`() = runTest {
         val engines = mutableListOf<FakeSpeech>()
@@ -331,8 +368,8 @@ class AudioPresenterTest {
         val directions = mutableListOf<Pair<Language?, Language>>()
         override var parallel = 1
 
-        fun open(scope: CoroutineScope, options: TranslationStream.Options) =
-            TranslationStream(scope, { TranslationStream.Backend(this, ModelOrigin("fake", 0)) }, options)
+        fun open(scope: CoroutineScope, options: TranslationStream.Options, cache: MemoryCache) =
+            TranslationStream(scope, { TranslationStream.Backend(this, ModelOrigin("fake", 0)) }, options, cache)
 
         override suspend fun run(slots: Int, source: JobSource, maxTokens: Int): Int {
             val (id, request) = checkNotNull(source.next())

@@ -1,21 +1,18 @@
 package app.plamotranslate.desktop
 
 import ai.onnxruntime.OrtEnvironment
-import app.plamotranslate.asr.EcapaLanguageIdentifier
-import app.plamotranslate.asr.JvmSenseVoice
-import app.plamotranslate.asr.SileroVoiceActivity
+import app.plamotranslate.asr.AsrTuning
+import app.plamotranslate.asr.SpeechEngines
 import app.plamotranslate.pipeline.models.SharedModelCatalog
 import app.plamotranslate.pipeline.speech.SegmentationProfile
 import app.plamotranslate.pipeline.speech.SpeechEngine
 import app.plamotranslate.pipeline.speech.SpeechModel
-import app.plamotranslate.pipeline.speech.SpeechPipeline
 import app.plamotranslate.pipeline.speech.UtteranceRetention
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import app.plamotranslate.llm.ProcessCompute
-import app.plamotranslate.pipeline.speech.ScheduledSpeech
 import java.nio.file.Path
 
 internal enum class AudioSource(val label: String) {
@@ -90,12 +87,11 @@ internal class DesktopAsr(private val models: Path, private val qwen: DesktopQwe
         load(settings, specified, requireIdentifier = false)
 
     private suspend fun load(settings: DesktopRecognitionSettings, specified: String?, requireIdentifier: Boolean): SpeechEngine {
-        val vad = models.resolve(SharedModelCatalog.sileroVad.path).toFile()
         val missing = DesktopSpeechModels.requiredFiles(settings.model)
             .firstOrNull { !DesktopSpeechModels.isInstalled(models, it) }
         require(missing == null) { if (missing in SharedModelCatalog.qwenGguf) "Qwen3-ASR のモデル更新が必要です。設定の「音声認識」で取得量を確認してください。"
             else "音声認識モデルがありません。設定の「音声認識」からダウンロードしてください。\n${missing?.path}" }
-        val automatic = specified == null && settings.model == SpeechModel.QWEN3_ASR
+        val automatic = specified == null && settings.model.recognition.needsIdentifier
         val identify = automatic && automaticFilesAvailable(verify = true)
         require(!requireIdentifier || !automatic || identify) {
             "話者の自動判定には ECAPA-TDNN が必要です。設定の「音声認識」からダウンロードしてください。"
@@ -103,25 +99,12 @@ internal class DesktopAsr(private val models: Path, private val qwen: DesktopQwe
 
         runtime
         val profile = SegmentationProfile.CONVERSATION.copy(cardLanguageSeconds = settings.cardLanguageSeconds)
-        val voice = SileroVoiceActivity.load(vad, profile.phraseSilenceSeconds, settings.vadThreshold, settings.vadMinSpeechSeconds)
-        return try {
-            val recognizer = when (settings.model) {
-                SpeechModel.COHERE_NANO -> error("Cohere Transcribe 2 Nano は Android 版で利用できます")
-                SpeechModel.QWEN3_ASR -> qwen.load(settings.transcribeThreads)
-                SpeechModel.SENSE_VOICE -> ScheduledSpeech.senseVoice(ProcessCompute, settings.transcribeThreads, directory.resolve("thread-profiles")) { JvmSenseVoice(directory, it, specified) }
-            }
-            val identifier = try {
-                if (identify) ScheduledSpeech.identifier(
-                    ProcessCompute, settings.identifyThreads, directory.resolve("thread-profiles"), recognizer.cpuThreads,
-                ) { EcapaLanguageIdentifier.load(directory, it) } else null
-            } catch (error: Throwable) {
-                recognizer.close()
-                throw error
-            }
-            SpeechPipeline(voice, recognizer, profile, identifier = identifier, heavy = settings.model.heavy, retainUtterances = UtteranceRetention.KEEP_UTTERANCES)
-        } catch (error: Throwable) {
-            voice.close()
-            throw error
-        }
+        return SpeechEngines.load(
+            settings.model, directory, ProcessCompute, profile,
+            AsrTuning(settings.transcribeThreads, settings.identifyThreads, settings.vadThreshold, settings.vadMinSpeechSeconds),
+            retainUtterances = UtteranceRetention.KEEP_UTTERANCES,
+            useIdentifier = identify, specified = specified, loadQwen = qwen::load,
+            loadCohere = { error("Cohere Transcribe 2 Nano は Android 版で利用できます") },
+        )
     }
 }

@@ -57,7 +57,7 @@ class QwenAudioRecognizerTest {
             assertFalse(live)
             live = true
             loads++
-            val session = QwenAudioSession(ProcessCompute, false, 1, 1, 1L, { error("読み直しは試験の対象外") }) {
+            val session = GgufAudioSession(ProcessCompute, false, 1, 1L) {
                 assertTrue(live)
                 live = false
             }

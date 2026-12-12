@@ -93,7 +93,7 @@ data class ConversationUiState(
  * 何をいつ訳すか、方向、カードと聞き取り中の表示は [ConversationSession] が決める。翻訳モデルは [EngineHolder] のものを使う。
  * [ConversationSession] は画面のスレッドだけから呼ぶ。
  */
-class ConversationViewModel(private val app: Application) : AndroidViewModel(app) {
+class ConversationViewModel(private val app: Application, replayModel: SpeechModel?) : AndroidViewModel(app) {
     private val _state = MutableStateFlow(ConversationUiState())
     val state: StateFlow<ConversationUiState> = _state.asStateFlow()
     val model: StateFlow<ModelState<TranslationModel>> = EngineHolder.state
@@ -103,7 +103,7 @@ class ConversationViewModel(private val app: Application) : AndroidViewModel(app
 
     /** 音声認識モデル（設定の画面で前もって選ぶ）。会話で選べる言語はこのモデルの言語。画面を開いたときに読む。 */
     private val recognition = RecognitionPreferences(app)
-    private val speechModel = recognition.model
+    private val speechModel = replayModel ?: recognition.model
 
     private val session = ConversationSession(self = preferences.self(speechModel.languages) ?: Language.JA, heard = speechModel.languages)
 
@@ -143,7 +143,7 @@ class ConversationViewModel(private val app: Application) : AndroidViewModel(app
         preparing = viewModelScope.launch {
             val begin = System.nanoTime()
             val result = runCatching {
-                loadSpeechEngine(app, speechModel, recognition.profile(PROFILE), recognition.asrTuning, UtteranceRetention.KEEP_UTTERANCES)
+                loadSpeechEngine(app, speechModel, recognition.profile(PROFILE), recognition.asrTuning(speechModel), UtteranceRetention.KEEP_UTTERANCES)
             }
             result.onFailure { if (it is CancellationException) throw it }
             result.onSuccess {
@@ -261,6 +261,7 @@ class ConversationViewModel(private val app: Application) : AndroidViewModel(app
         // 末尾に、発話の終わりとみなす無音より長い無音を足し、話し終わりをVADに検出させる
         val silence = ((PROFILE.endSilenceSeconds + 1) * SpeechEngine.SAMPLE_RATE).toInt()
         val padded = samples + FloatArray(silence)
+        log("音声ファイルの入力開始 $speechModel")
         for (from in padded.indices step chunk) {
             val begin = System.nanoTime()
             val part = muteReadAloud(padded.copyOfRange(from, minOf(from + chunk, padded.size)))
@@ -362,16 +363,16 @@ class ConversationViewModel(private val app: Application) : AndroidViewModel(app
         val effects = session.handle(event)
         sync()
         for (effect in effects) when (effect) {
-            is Effect.TranslateFinal -> viewModelScope.launch { translate(effect.turn, effect.target) }
+            is Effect.TranslateFinal -> viewModelScope.launch { translate(effect) }
             is Effect.TranslatePartial -> {
                 // 登録してから始める（画面のスレッドで始めると、その場で終わって後始末が登録より先に走ることがある）
                 val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
-                    translatePartial(effect.requestId, effect.text, effect.source, effect.target)
+                    translatePartial(effect)
                 }
                 partialJobs[effect.requestId] = job
                 job.start()
             }
-            is Effect.CancelPartial -> partialJobs[effect.requestId]?.cancel()
+            is Effect.CancelPartial -> partialJobs.remove(effect.requestId)?.cancel()
             // 音声認識が無ければ書き起こし直せない（カードはそのまま）
             is Effect.Retranscribe -> asr?.retranscribe(effect.utterance, effect.language)
                 ?: handle(Event.Speech(SpeechEvent.RetranscribeFailed(effect.utterance, RetranscribeFailure.UNAVAILABLE),
@@ -404,7 +405,8 @@ class ConversationViewModel(private val app: Application) : AndroidViewModel(app
     }
 
     /** 途中の文字を訳す。終わったら（取り消されても）制御に知らせる。 */
-    private suspend fun translatePartial(requestId: Long, text: String, source: Language, target: Language) {
+    private suspend fun translatePartial(effect: Effect.TranslatePartial) {
+        val (requestId, text, source, target, cache) = effect
         var result: String? = null
         try {
             if (model.value !is ModelState.Ready) return
@@ -414,6 +416,7 @@ class ConversationViewModel(private val app: Application) : AndroidViewModel(app
             val update = coroutineScope {
                 val stream = Translations.open(
                     this, app, TranslationStream.Options(source, target, maxTokens = PARTIAL_MAX_TOKENS),
+                    cache = cache,
                 )
                 try {
                     stream.translateOne(text)
@@ -431,11 +434,13 @@ class ConversationViewModel(private val app: Application) : AndroidViewModel(app
     }
 
     /** 確定した発話を訳す。訳はトークンごとにカードへ出す。 */
-    private suspend fun translate(turn: Turn, target: Language) {
+    private suspend fun translate(effect: Effect.TranslateFinal) {
+        val (turn, target, cache) = effect
         var done: Event.FinalDone? = null
         try {
             coroutineScope {
-                val stream = Translations.open(this, app, TranslationStream.Options(turn.direction.source, target))
+                val stream = Translations.open(this, app, TranslationStream.Options(turn.direction.source, target),
+                    cache = cache)
                 try {
                     val result = stream.translateOne(turn.original) { text -> handle(Event.FinalProgress(turn.id, text)) }
                     done = when (result) {

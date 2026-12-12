@@ -19,6 +19,16 @@ class ComputeSchedulerTest {
         assertNotEquals(topology.key, CpuTopology(mapOf(2 to core(0, 10), 5 to core(4, 20))).key)
     }
 
+    @Test fun 物理コアを共有するCPUは両方の本数を試し許可されたCPUだけを数える() {
+        fun smt(ids: List<Int>) = CpuTopology(ids.associateWith { CpuTopology.Core(0, 10, it / 2) })
+        val eight = smt((0..7).toList())
+        assertEquals(listOf(4, 8), eight.candidates())
+        assertEquals(listOf(4, 7), eight.candidates(reserved = 1))
+        assertEquals(listOf(2, 3), smt(listOf(0, 1, 4)).candidates())
+        assertEquals(listOf(4), smt(listOf(0, 2, 4, 6)).candidates())
+        assertEquals(listOf(6), eight.candidates(requested = 6))
+    }
+
     @Test fun 同時に走る部品の分を残して候補を作る() {
         val three = CpuTopology(mapOf(2 to core(0, 10), 5 to core(4, 20), 7 to core(7, 20)))
         assertEquals(listOf(1, 2), three.candidates(reserved = 1))

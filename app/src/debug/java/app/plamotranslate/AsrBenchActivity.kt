@@ -5,6 +5,7 @@ import app.plamotranslate.llm.QwenAudioRecognizer
 import app.plamotranslate.pipeline.models.SharedModelCatalog
 import app.plamotranslate.pipeline.speech.ScheduledSpeech
 import app.plamotranslate.pipeline.speech.SpeechTrialAudio
+import app.plamotranslate.pipeline.speech.SpeechThreads
 import android.app.Activity
 import android.os.Bundle
 import android.os.Debug
@@ -62,7 +63,7 @@ class AsrBenchActivity : Activity() {
         val (sv, svMs) = timed { ScheduledSpeech.senseVoice(ProcessCompute, 0, asrDir.resolve("thread-profiles")) { SenseVoiceRecognizer.load(asrDir, it) } }
         val (lid, lidMs) = timed { ScheduledSpeech.identifier(ProcessCompute, 0, asrDir.resolve("thread-profiles")) { EcapaLanguageIdentifier.load(asrDir, it) } }
         val pss1 = Debug.getPss()
-        val (qwen, qwenMs) = timed { AndroidQwen.load(this, 4) }
+        val (qwen, qwenMs) = timed { AndroidQwen.load(this, SpeechThreads(4)) }
         val pss2 = Debug.getPss()
         line("読み込み: SenseVoice ${svMs}ms, ECAPA識別 ${lidMs}ms, Qwen3 ${qwenMs}ms")
         line("PSS: 始め ${pss0 / 1024}MB, SenseVoice+ECAPA後 ${pss1 / 1024}MB, Qwen3後 ${pss2 / 1024}MB")
@@ -83,7 +84,7 @@ class AsrBenchActivity : Activity() {
 
         // スレッド数の違い（時間だけ）
         for (threads in listOf(3, 6)) {
-            val q = AndroidQwen.load(this, threads)
+            val q = AndroidQwen.load(this, SpeechThreads(threads))
             q.recognize(audio.values.first())
             val times = audio.map { (name, samples) -> "$name ${timed { q.recognize(samples) }.second}ms" }
             line("Qwen3 ${threads}スレッド: ${times.joinToString(", ")}")

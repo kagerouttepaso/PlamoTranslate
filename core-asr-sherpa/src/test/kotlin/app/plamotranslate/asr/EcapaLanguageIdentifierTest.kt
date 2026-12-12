@@ -13,7 +13,7 @@ class EcapaLanguageIdentifierTest {
     fun 言語を自動判定するときもCohereが聞ける言語だけを返す() {
         val directory = System.getenv("PLAMO_ECAPA_TEST_ASR")
         assumeNotNull(directory)
-        val supported = checkNotNull(SpeechModel.COHERE_NANO.identificationCandidates)
+        val supported = checkNotNull(SpeechModel.COHERE_NANO.recognition.identificationCandidates)
         EcapaLanguageIdentifier.load(File(directory!!), 2, supported).use { identifier ->
             val samples = FloatArray(SAMPLE_RATE)
             assertEquals(supported, identifier.scores(samples, null)?.keys)

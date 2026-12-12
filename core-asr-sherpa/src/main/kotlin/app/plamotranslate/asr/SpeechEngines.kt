@@ -1,6 +1,6 @@
 package app.plamotranslate.asr
 
-import app.plamotranslate.log.Logs
+import app.plamotranslate.pipeline.speech.SpeechThreads
 import app.plamotranslate.pipeline.speech.LanguageIdentifier
 import app.plamotranslate.pipeline.speech.SegmentationProfile
 import app.plamotranslate.pipeline.speech.SpeechEngine
@@ -46,27 +46,42 @@ object SpeechEngines {
         tuning: AsrTuning = AsrTuning(),
         /** 書き起こし直しのために保持する確定した発話の数（会話翻訳だけ。0 なら保持しない）。 */
         retainUtterances: Int = 0,
-        loadGguf: suspend () -> SpeechRecognizer,
+        useIdentifier: Boolean = model.recognition.needsIdentifier,
+        specified: String? = null,
+        trace: (() -> String) -> Unit = {},
+        timing: (String) -> Unit = {},
+        loadQwen: suspend (SpeechThreads) -> SpeechRecognizer,
+        loadCohere: suspend (SpeechThreads) -> SpeechRecognizer,
     ): SpeechEngine {
+        val policy = model.recognition
+        val directory = asrDir.resolve("thread-profiles")
+        val threads = SpeechThreads(tuning.transcribeThreads,
+            tuning.identifyThreads.takeIf { policy.needsIdentifier && useIdentifier && specified == null })
         val recognizer: SpeechRecognizer = when (model) {
-            SpeechModel.SENSE_VOICE -> ScheduledSpeech.senseVoice(compute, tuning.transcribeThreads, asrDir.resolve("thread-profiles")) { SenseVoiceRecognizer.load(asrDir, it) }
-            SpeechModel.QWEN3_ASR, SpeechModel.COHERE_NANO -> loadGguf()
+            SpeechModel.SENSE_VOICE -> ScheduledSpeech.senseVoice(compute, threads.transcription, directory) {
+                SenseVoiceRecognizer.load(asrDir, it, specified)
+            }
+            SpeechModel.QWEN3_ASR -> loadQwen(threads)
+            SpeechModel.COHERE_NANO -> loadCohere(threads)
         }
         var identifier: LanguageIdentifier? = null
         var vad: SileroVoiceActivity? = null
         try {
-            identifier = if (!model.identifiesLanguage) ScheduledSpeech.identifier(compute, tuning.identifyThreads, asrDir.resolve("thread-profiles"), recognizer.cpuThreads) { EcapaLanguageIdentifier.load(asrDir, it, model.identificationCandidates) } else null
-            Logs.i("音声認識の組み立て: $model 書き起こし${tuning.transcribeThreads}（0は既定） 識別${tuning.identifyThreads}（書き起こしの CPU ${recognizer.cpuThreads}本を残して選ぶ） $profile VAD ${tuning.vadThreshold}/${tuning.vadMinSpeechSeconds}秒")
+            identifier = threads.identification?.let { count ->
+                ScheduledSpeech.identifier(compute, count, directory, recognizer.cpuThreads) {
+                    EcapaLanguageIdentifier.load(asrDir, it, policy.identificationCandidates)
+                }
+            }
+            threads.bindIdentifier(identifier)
+            timing("音声認識の組み立て: $model 書き起こしCPU=${recognizer.cpuThreads}本 識別CPU=${identifier?.identificationThreads ?: 0}本 $profile VAD ${tuning.vadThreshold}/${tuning.vadMinSpeechSeconds}秒")
             vad = SileroVoiceActivity.load(File(asrDir, VAD), profile.phraseSilenceSeconds, tuning.vadThreshold, tuning.vadMinSpeechSeconds)
             return SpeechPipeline(
                 vad,
                 recognizer,
                 profile,
-                heavy = model.heavy,
-                // セグメンターの経過は話した言葉を含むので、詳しい記録を残すとき（デバッグ版の既定、正式版は詳細設定で選ぶ）だけ出る（Logs.text）
-                trace = { message -> Logs.text { "会話の認識: ${message()}" } },
-                // ジョブごとの待ち時間と処理時間は、話した言葉を含まないので正式版でも書く（遅さの切り分けに使う）
-                timing = { message -> Logs.i("会話の認識: $message") },
+                policy = policy,
+                trace = trace,
+                timing = timing,
                 retainUtterances = retainUtterances,
                 identifier = identifier,
             )

@@ -4,6 +4,7 @@
 使い方:
     python tools/make-conv.py <FLEURSの置き場> <出力の頭> [--seed 1] [--phrases 20] [--overlap 0.5]
                               [--langs ja_jp ko_kr] [--keep-silence]
+    python tools/make-conv.py <FLEURSの置き場> <出力の頭> --ja-en-six
 
 - 置き場に `<言語>/dev.tsv` が無ければ、Hugging Face の google/fleurs から dev の音声を先頭の 60 文だけ取り出して置く
   （アーカイブを流し読みし、全部はダウンロードしない）。
@@ -106,6 +107,14 @@ def leveled(a):
     return array.array("f", (x * g for x in a))
 
 
+# 同じ発話、音量、間で、モデルを替えても測り直せるようにする。数値は次の発話までの無音（秒）。
+JA_EN_SIX = [
+    ("12090560248408007785", 3.7), ("11150113890463037787", 3.7),
+    ("10564629450010212761", 1.0), ("10765076284259209003", 1.0),
+    ("13740690804303709739", 3.7), ("11840539862172308240", 0.0),
+]
+
+
 def main():
     p = argparse.ArgumentParser(description="FLEURS の文を2人の会話に見立てた試験音声を作る")
     p.add_argument("root", help="FLEURS の置き場（無ければ取り出す）")
@@ -115,7 +124,11 @@ def main():
     p.add_argument("--overlap", type=float, default=0.0, help="交代のときに重ねて話し始める割合（0〜1）")
     p.add_argument("--langs", nargs=2, default=["ja_jp", "ko_kr"], help="自分と相手の言語（FLEURS の名前）")
     p.add_argument("--keep-silence", action="store_true", help="文の前後の無音を落とさない")
+    p.add_argument("--ja-en-six", action="store_true", help="性能比較用の日英6発話。ほかの生成条件は固定")
     args = p.parse_args()
+    if args.ja_en_six:
+        args.langs = ["ja_jp", "en_us"]
+        args.phrases = len(JA_EN_SIX)
 
     rng = random.Random(args.seed)
     me, partner = args.langs
@@ -123,8 +136,18 @@ def main():
         if not os.path.exists(os.path.join(args.root, lang, "dev.tsv")):
             fetch(args.root, lang)
     pool = {lang: clips(args.root, lang) for lang in args.langs}
-    for v in pool.values():
-        rng.shuffle(v)
+    if args.ja_en_six:
+        for index, lang in enumerate(args.langs):
+            by_name = {os.path.basename(path): (path, text) for path, text in pool[lang]}
+            pool[lang] = []
+            for number, _ in JA_EN_SIX[index::2]:
+                name = number + ".wav"
+                if name not in by_name:
+                    p.error(f"{lang} の {name} がありません")
+                pool[lang].append(by_name[name])
+    else:
+        for v in pool.values():
+            rng.shuffle(v)
 
     mix = array.array("f")
     voice = []  # 声の区間 [始まり, 終わり, 言語]
@@ -146,13 +169,19 @@ def main():
         path, text = pool[speaker][used[speaker] % len(pool[speaker])]
         used[speaker] += 1
         a = read_wav(path)
-        if not args.keep_silence:
+        if args.ja_en_six:
+            a = leveled(trimmed(a, 0))
+        elif not args.keep_silence:
             a = trimmed(a)
-        if args.overlap > 0:
+        if not args.ja_en_six and args.overlap > 0:
             a = leveled(a)
         end = put(a, cursor)
         voice.append((cursor, end, speaker.split("_")[0]))
         truth.append(("自分" if speaker == me else "相手", text))
+        if args.ja_en_six:
+            cursor = end + int(JA_EN_SIX[i][1] * RATE)
+            speaker = partner if speaker == me else me
+            continue
         same = rng.random() < 0.25
         if same:
             cursor = end + int(rng.uniform(0.6, 1.4) * RATE)
@@ -163,14 +192,16 @@ def main():
             cursor = end + int(rng.uniform(0.3, 1.2) * RATE)
         if not same:
             speaker = partner if speaker == me else me
-    put([0.0] * RATE, max(cursor, len(mix)))
+    if not args.ja_en_six:
+        put([0.0] * RATE, max(cursor, len(mix)))
 
     os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
     with wave.open(args.out + ".wav", "wb") as w:
         w.setnchannels(1)
         w.setsampwidth(2)
         w.setframerate(RATE)
-        w.writeframes(array.array("h", (int(max(-1.0, min(1.0, x)) * 32767) for x in mix)).tobytes())
+        floor = -32768 if args.ja_en_six else -32767
+        w.writeframes(array.array("h", (max(floor, min(32767, int(x * 32767))) for x in mix)).tobytes())
     with open(args.out + ".truth.txt", "w", encoding="utf-8", newline="\n") as f:
         note = f"。交代のうち{overlaps}回は、前の人の文の終わりに重ねて次の人が話し始める" if overlaps else ""
         f.write(f"# FLEURS（CC BY 4.0）の dev の文を会話に見立ててつないだもの。自分＝{me}、相手＝{partner}{note}\n")

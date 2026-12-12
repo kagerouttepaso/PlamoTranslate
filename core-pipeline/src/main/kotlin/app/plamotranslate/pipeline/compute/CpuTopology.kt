@@ -1,7 +1,10 @@
 package app.plamotranslate.pipeline.compute
 
 class CpuTopology(cores: Map<Int, Core?>) {
-    data class Core(val group: Int, val performance: Long)
+    /** 試走中に許可された CPU が変わった。古い条件で選ばず、新しい候補で測り直す。 */
+    class Changed : Exception()
+
+    data class Core(val group: Int, val performance: Long, val physical: Int? = null)
 
     val budget = cores.size
     init { require(budget > 0) }
@@ -17,7 +20,12 @@ class CpuTopology(cores: Map<Int, Core?>) {
             .map { it.sorted() }
     }
 
-    val key = tiers.joinToString("/", prefix = "v2:") { it.joinToString(",") }
+    // SMT がある環境では、各物理コアを1回ずつ使う本数も試す。貸出上限は論理 CPU 数のまま。
+    val physicalCount = if (cores.values.all { it?.physical != null }) cores.values.distinctBy { it?.physical }.size else budget
+    val key = tiers.joinToString("/", prefix = "v2:") { it.joinToString(",") } +
+        if (physicalCount < budget) "/p$physicalCount" else ""
+
+    fun availableAfter(reserved: Int) = (budget - reserved).coerceAtLeast(1)
 
     /**
      * 試す数の候補。[requested] が1以上なら、その数だけ（明示設定）。0なら、速い段から順に足した数。
@@ -25,7 +33,8 @@ class CpuTopology(cores: Map<Int, Core?>) {
      */
     fun candidates(requested: Int = 0, capacity: Int = Int.MAX_VALUE, reserved: Int = 0): List<Int> {
         if (requested > 0) return listOf(requested.coerceAtMost(budget))
-        val limit = minOf(capacity, maxOf(1, budget - reserved))
-        return tiers.map { it.size }.runningFold(0, Int::plus).drop(1).map { minOf(it, limit) }.distinct()
+        val limit = minOf(capacity, availableAfter(reserved))
+        val boundaries = tiers.map { it.size }.runningFold(0, Int::plus).drop(1)
+        return (boundaries + physicalCount).map { minOf(it, limit) }.distinct().sorted()
     }
 }

@@ -4,11 +4,75 @@ import app.plamotranslate.pipeline.compute.ThreadBenchmark
 import app.plamotranslate.pipeline.compute.ThreadTrialBoard
 import app.plamotranslate.pipeline.compute.ComputeResources
 import app.plamotranslate.pipeline.compute.ComputeWork
+import app.plamotranslate.pipeline.compute.ComputeScheduler
+import app.plamotranslate.pipeline.compute.CpuTopology
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*
 import org.junit.Test
 
 class ScheduledSpeechTest {
+    private fun topology(count: Int) = CpuTopology((0 until count).associateWith { null })
+
+    @Test fun 試走の範囲は識別器の有無と指定本数に従い手動値は予算が戻るまで保つ() {
+        val eight = topology(8)
+        for ((identification, limit) in listOf(null to 8, 0 to 7, 3 to 5)) {
+            val plan = SpeechThreads(identification = identification)
+            val counts = plan.transcriptionCandidates(eight)
+            assertEquals(listOf(limit), counts)
+            assertEquals(1..limit, plan.searchRange(counts))
+        }
+        val manual = SpeechThreads(8, 3)
+        val measured = manual.transcriptionCandidates(topology(4))
+        assertEquals(4..4, manual.searchRange(measured))
+        assertEquals(8, manual.requested(measured.single()))
+    }
+
+    @Test fun 予算が識別器の本数以下に縮んでも途中認識が一緒に走る() = runTest {
+        val scheduler = ComputeScheduler()
+        var budget = 8
+        val compute = object : ComputeResources {
+            override suspend fun selectThreads(benchmark: ThreadBenchmark, requested: Int, gpu: Boolean,
+                capacity: Int, reserved: Int) = 3
+            override suspend fun <T> borrow(gpu: Boolean, threads: Int, work: ComputeWork,
+                action: suspend (Int, () -> Boolean) -> T) =
+                scheduler.borrow(topology(budget), gpu, threads, work, action)
+        }
+        val plan = SpeechThreads(identification = 0)
+        val counts = mutableListOf<Int>()
+        ScheduledSpeech.identifier(compute, 0, transcriberThreads = 4) { n ->
+            object : LanguageIdentifier {
+                override fun scores(samples: FloatArray, candidates: Set<String>?): Map<String, Float> {
+                    counts += n
+                    return emptyMap()
+                }
+                override fun close() {}
+            }
+        }.use { identifier ->
+            plan.bindIdentifier(identifier)
+            for ((available, expected) in listOf(4 to 1, 3 to 1, 8 to 4)) {
+                budget = available
+                compute.borrow(false, 4, plan.work(RecognitionPriority.PARTIAL)) { partial, _ ->
+                    assertEquals(expected, partial)
+                    identifier.scores(floatArrayOf(1f), null, RecognitionPriority.LANGUAGE)
+                }
+            }
+            assertEquals(listOf(3, 2, 3), counts)
+            assertEquals(0, plan.work(RecognitionPriority.FINAL).reservedCpu)
+            // 翻訳中なら残り5本を途中認識と識別で分ける。識別が先に始まっても二重に差し引かない。
+            compute.borrow(false, 3, ComputeWork.Translation) { _, _ ->
+                compute.borrow(false, 4, plan.work(RecognitionPriority.PARTIAL)) { partial, _ ->
+                    assertEquals(2, partial)
+                    identifier.scores(floatArrayOf(1f), null, RecognitionPriority.LANGUAGE)
+                }
+                compute.borrow(false, 3, RecognitionPriority.LANGUAGE.work) { _, _ ->
+                    compute.borrow(false, 4, plan.work(RecognitionPriority.PARTIAL)) { partial, _ ->
+                        assertEquals(2, partial)
+                    }
+                }
+            }
+        }
+    }
+
     @Test fun 試走の候補と実行用のモデルは前のモデルを閉じてから読む() = runTest {
         val models = FakeModels()
         val compute = object : ComputeResources {

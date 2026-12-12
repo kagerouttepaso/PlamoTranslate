@@ -1,6 +1,5 @@
 package app.plamotranslate.asr
 
-import app.plamotranslate.llm.Language
 import app.plamotranslate.pipeline.speech.LanguageSource
 import app.plamotranslate.pipeline.speech.Recognition
 import app.plamotranslate.pipeline.speech.SpeechBreak
@@ -13,13 +12,6 @@ import com.k2fsa.sherpa.onnx.OfflineSenseVoiceModelConfig
 import java.io.File
 
 /**
- * SenseVoice Small のファイル（docs/手順/開発環境.md「モデルの取得と置き場」）。組み立ては [SpeechEngines]。
- */
-object SenseVoiceAsr {
-    val MODEL_FILES = listOf("sense-voice/model.int8.onnx", "sense-voice/tokens.txt")
-}
-
-/**
  * インターフェース [SpeechRecognizer] の実装：SenseVoice Small。発話単位の一括認識で、言語タグ（日・韓・英・中・広東語）も返す。
  * ふだんは言語を自分で判定して書き起こす（`language = "auto"`）。
  *
@@ -30,13 +22,22 @@ object SenseVoiceAsr {
  * 最後に頼まれた言語の1つだけ持つ。書き起こし直しはまれなので、ふだんのメモリは増やさない。
  */
 class SenseVoiceRecognizer private constructor(
-    private val recognizer: OfflineRecognizer,
-    private val pinnedFactory: (String) -> OfflineRecognizer,
+    private val modelDir: File,
+    private val threads: Int,
+    initialLanguage: String?,
 ) : SpeechRecognizer {
+    private val automatic = lazy { create(modelDir, threads, AUTO) }
     /** 言語を固定した認識器と、その言語。 */
     private var pinned: Pair<String, OfflineRecognizer>? = null
 
-    override fun recognize(samples: FloatArray): Recognition = recognizeWith(recognizer, samples)
+    init {
+        // 再生音の言語が固定なら、その認識器だけを先に用意する。
+        if (initialLanguage != null && initialLanguage in KNOWN_LANGS) {
+            pinned = initialLanguage to create(modelDir, threads, initialLanguage)
+        } else automatic.value
+    }
+
+    override fun recognize(samples: FloatArray): Recognition = recognizeWith(automatic.value, samples)
 
     /** [language] として書き起こす。SenseVoice の知らない言語か null なら、言語を自分で判定する。 */
     @Synchronized
@@ -45,16 +46,10 @@ class SenseVoiceRecognizer private constructor(
         val current = pinned?.takeIf { it.first == language }?.second ?: run {
             pinned?.second?.release()
             pinned = null
-            pinnedFactory(language).also { pinned = language to it }
+            create(modelDir, threads, language).also { pinned = language to it }
         }
         return recognizeWith(current, samples).copy(lang = language, source = LanguageSource.SPECIFIED)
     }
-
-    /**
-     * 繁体字の中国語は広東語（`yue`）として聞く。会話では SenseVoice の広東語の判定を繁体字の中国語として訳すので、
-     * 繁体字の話し手を広東語の話し手として扱う（繁体字で北京語を話す人は、指定すると広東語として書き起こされる）。
-     */
-    override fun languageCode(language: Language): String = if (language == Language.ZH_HANT) "yue" else super.languageCode(language)
 
     private fun recognizeWith(r: OfflineRecognizer, samples: FloatArray): Recognition {
         val stream = r.createStream()
@@ -73,13 +68,12 @@ class SenseVoiceRecognizer private constructor(
     override fun close() {
         pinned?.second?.release()
         pinned = null
-        recognizer.release()
+        if (automatic.isInitialized()) automatic.value.release()
     }
 
     companion object {
-        fun load(modelDir: File, threads: Int): SenseVoiceRecognizer = SenseVoiceRecognizer(
-            create(modelDir, threads, AUTO),
-        ) { language -> create(modelDir, threads, language) }
+        fun load(modelDir: File, threads: Int, initialLanguage: String? = null) =
+            SenseVoiceRecognizer(modelDir, threads, initialLanguage)
 
         /** [language] は SenseVoice の言語（`auto`・`ja`・`ko`・`en`・`zh`・`yue`）。 */
         private fun create(modelDir: File, threads: Int, language: String) = OfflineRecognizer(

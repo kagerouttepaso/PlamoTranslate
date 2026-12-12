@@ -144,7 +144,7 @@ class ConversationReplayTest {
         }
         val identifier = if (model == SpeechModel.QWEN3_ASR) EcapaLanguageIdentifier.load(asr!!, 2) else null
         val vad = SileroVoiceActivity.load(File(asr, "silero_vad.onnx"), profile.phraseSilenceSeconds)
-        val runner = RecognitionRunner(recognizer, identifier)
+        val runner = RecognitionRunner(recognizer, identifier, model.recognition)
         val queue = RecognitionQueue()
         val session = ConversationSession(
             mode = partner?.let(::PartnerMode) ?: PartnerMode.AUTO,
@@ -161,8 +161,7 @@ class ConversationReplayTest {
             vad,
             identifies = identifier != null,
             profile = profile,
-            heavy = model.heavy,
-            judgesFinalTranscript = recognizer.judgesFinalTranscript,
+            policy = model.recognition,
             emit = { event ->
                 val u = (event as? SpeechEvent.CardFinished)?.utterance
                 if (u != null) {

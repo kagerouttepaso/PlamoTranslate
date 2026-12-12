@@ -6,26 +6,24 @@ import app.plamotranslate.pipeline.speech.SpeechEngine.Companion.SAMPLE_RATE
  * [SpeechSegmenter] が認識のジョブ（[RecognitionJob]）を出し、結果を受け取る口。ジョブの番号と結果を渡す関数を持ち、
  * 結果は [onResult] で届いた順に渡す。認識した文字の聞き違いは、渡す前に落とす（[TranscriptCleanup]）。
  *
- * 音声認識モデルの性質による違いは、ここだけで扱う。
- * - 書き起こさずにスコアを出せる認識器か（[identifies]）：出せればスコアは識別のワーカーに回す。
- * - 書き起こしの重いモデルか（[heavy]、Qwen3-ASR）：話し始めの前に足した音声のうち、声の始まり（[SpeechOnset]）より前を
- *   渡さず（書き起こしの時間は音声の長さに比例する）、途中結果の間隔を詰める。
- *
+ * 認識器への言語指定と処理の間隔は [policy] に従う。
  * 途中結果と話し中の区間の間隔（[partialInterval]・[watchInterval]）は、かかった時間（待ち時間を含む）の何倍かより
  * 短くしない（音声の処理は止まらないので、CPU の取り分だけを決める）。
  * 状態を持つので、[SpeechSegmenter] と同じ1本のスレッドから呼ぶ。
  */
 internal class RecognitionRequests(
     private val identifies: Boolean,
-    private val heavy: Boolean,
+    private val policy: RecognitionPolicy,
     private val submit: (RecognitionJob) -> Unit,
     private val clock: () -> Long,
     /** ジョブの番号の採番（同じエンジンの中でほかにジョブを出す部品と同じものを渡す）。 */
     private val jobIds: JobIds,
-    private val judgesFinalTranscript: Boolean = false,
 ) {
     /** スコアを頼むワーカー。 */
     private val languageLane = if (identifies) RecognitionLane.IDENTIFY else RecognitionLane.TRANSCRIBE
+
+    /** スコアを出すために書き起こす場合は、文の判定でスコアが要らなくても本文を受け取る。 */
+    val scoresIncludeTranscript: Boolean get() = !identifies
 
     private val handlers = HashMap<Long, (RecognitionOutput) -> Unit>()
 
@@ -45,10 +43,14 @@ internal class RecognitionRequests(
         handlers.remove(id)?.invoke(output)
     }
 
-    /** 頼んだジョブの結果を待たない（聞き直し・閉じた）。間隔も初めに戻すのは [resetPacing]。 */
+    /** 頼んだジョブの結果を待たない（聞き直し・閉じた）。 */
     fun clear() = handlers.clear()
 
-    fun resetPacing() {
+    private var pacingCard: Long? = null
+
+    /** 前のカードの処理が長引いても、次のカードの初回判定と書き起こしを遅らせない。 */
+    fun beginCard(card: Long) {
+        pacingCard = card
         partialInterval = MIN_PARTIAL_INTERVAL
         watchInterval = WATCH_INTERVAL_SAMPLES
     }
@@ -72,20 +74,11 @@ internal class RecognitionRequests(
         then: (Recognition) -> Unit,
     ) {
         val submittedAt = clock()
-        val instruction = when {
-            languages.specified != null -> TranscriptLanguage.Specified(languages.specified)
-            judgesFinalTranscript && priority.urgent -> {
-                if (languages.groups != null && fallback != null) TranscriptLanguage.Conversation(languages.groups, fallback)
-                else TranscriptLanguage.Unspecified
-            }
-            language != null && (identifies || judgesFinalTranscript) -> TranscriptLanguage.Specified(language)
-            identifies -> TranscriptLanguage.Identify(languages, fallback)
-            else -> TranscriptLanguage.Unspecified
-        }
+        val instruction = policy.instruction(languages, language, fallback, priority.urgent, identifies)
         job({ id -> RecognitionJob.Transcribe(id, card, priority, samples, end, purpose, instruction) }) { out ->
             if (out == RecognitionOutput.Cancelled) return@job cancelled()
-            if (paced) {
-                partialInterval = maxOf(MIN_PARTIAL_INTERVAL, costSamples(submittedAt) * if (heavy) HEAVY_PARTIAL_COST_RATIO else PARTIAL_COST_RATIO)
+            if (paced && card == pacingCard) {
+                partialInterval = maxOf(MIN_PARTIAL_INTERVAL, costSamples(submittedAt) * policy.partialCostRatio)
             }
             then(TranscriptCleanup.clean((out as? RecognitionOutput.Transcribed)?.recognition ?: Recognition("", null)))
         }
@@ -107,7 +100,7 @@ internal class RecognitionRequests(
     ) {
         val submittedAt = clock()
         job({ id -> RecognitionJob.Language(id, card, languageLane, priority, samples, end, purpose, languages) }) { out ->
-            if (paced) {
+            if (paced && card == pacingCard) {
                 watchInterval = maxOf(WATCH_INTERVAL_SAMPLES, costSamples(submittedAt) * WATCH_COST_RATIO)
             }
             val scored = out as? RecognitionOutput.Scored
@@ -138,7 +131,7 @@ internal class RecognitionRequests(
      */
     fun captureStart(buffer: SpeechBuffer, from: Int, end: Int, preroll: Int): Int {
         val start = from.coerceIn(0, end)
-        if (!heavy || start != 0 || preroll <= 0) return start
+        if (!policy.trimLeadingSilence || start != 0 || preroll <= 0) return start
         return SpeechOnset.start(buffer.slice(0, preroll), preroll).coerceAtMost(end)
     }
 
@@ -160,9 +153,5 @@ internal class RecognitionRequests(
 
         /** 監視の間隔を、監視にかかった時間の何倍より短くしないか（監視がワーカーの時間の3分の1より多くを取らない）。 */
         const val WATCH_COST_RATIO = 3
-
-        /** 途中結果の間隔を、かかった時間の何倍にするか（書き起こしの重いモデルは2倍、ほかは3倍）。 */
-        const val HEAVY_PARTIAL_COST_RATIO = 2
-        const val PARTIAL_COST_RATIO = 3
     }
 }

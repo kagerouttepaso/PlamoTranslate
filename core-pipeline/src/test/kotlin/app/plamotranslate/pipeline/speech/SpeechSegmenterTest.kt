@@ -90,7 +90,7 @@ class SpeechSegmenterTest {
             }
             override fun close() = Unit
         }
-        val speech = Harness(recognizer, profile, heavy = true, languages = SpeechLanguages(specified = "en"))
+        val speech = Harness(recognizer, profile, model = SpeechModel.COHERE_NANO, languages = SpeechLanguages(specified = "en"))
         repeat(30) { speech.accept(FloatArray(FRAME) { Sound.EN.value }) }
         assertTrue(speech.events.filterIsInstance<SpeechEvent.CardText>().any { it.text.isNotEmpty() && it.lang == "en" })
         speech.flush()
@@ -103,7 +103,7 @@ class SpeechSegmenterTest {
     @Test
     fun 候補が中国語の一組でも利用者の指定が無ければ識別する() {
         val speech = Harness(
-            FakeRecognizer(::soundOf), profile, heavy = false,
+            FakeRecognizer(::soundOf), profile, model = SpeechModel.SENSE_VOICE,
             languages = SpeechLanguages(setOf("zh"), separateChinese = true, primary = "zh"),
         )
         repeat(30) { speech.accept(FloatArray(FRAME) { Sound.ZH.value }) }
@@ -120,7 +120,7 @@ class SpeechSegmenterTest {
     private class Harness(
         recognizer: SpeechRecognizer,
         profile: SegmentationProfile,
-        heavy: Boolean,
+        model: SpeechModel,
         languages: SpeechLanguages,
         private val latencyChunks: Int = 0,
         /** 言語の判定（[RecognitionJob.Language]・[RecognitionJob.Seam]）の結果を返すまでの音声の個数。 */
@@ -141,7 +141,7 @@ class SpeechSegmenterTest {
         /** 頼まれたジョブ（頼んだ順）。 */
         val submitted = mutableListOf<RecognitionJob>()
         private val queue = RecognitionQueue()
-        private val runner = RecognitionRunner(recognizer, recognizer as? LanguageIdentifier)
+        private val runner = RecognitionRunner(recognizer, recognizer as? LanguageIdentifier, model.recognition)
         private class Pending(val due: Int, val lane: RecognitionLane, val id: Long, val output: RecognitionOutput)
 
         private val waiting = ArrayDeque<Pending>()
@@ -150,7 +150,7 @@ class SpeechSegmenterTest {
             FakeVad((profile.phraseSilenceSeconds * 10).toInt()),
             recognizer is LanguageIdentifier,
             profile,
-            heavy,
+            model.recognition,
             emit = { events += it },
             submit = {
                 if (it is RecognitionJob.Language) languagePurposes += it.purpose
@@ -164,7 +164,6 @@ class SpeechSegmenterTest {
             },
             // 時計は渡した音声の長さで進める（書き起こしの遅れを、端末と同じく途中結果の間隔に効かせる）
             clock = { chunks * 100_000_000L },
-            judgesFinalTranscript = recognizer.judgesFinalTranscript,
         ).apply { this.languages = languages }
 
         private fun run(all: Boolean) {
@@ -219,7 +218,7 @@ class SpeechSegmenterTest {
     }
 
     private fun segmenter(languages: SpeechLanguages = SpeechLanguages(setOf("ja", "ko")), latency: Int = 0) =
-        Harness(FakeRecognizer(::soundOf), profile, heavy = false, languages = languages, latencyChunks = latency)
+        Harness(FakeRecognizer(::soundOf), profile, model = SpeechModel.SENSE_VOICE, languages = languages, latencyChunks = latency)
 
     /** [parts] の音を0.1秒ずつ流し、出来事を集める（最後に、頼んだジョブを終わらせる）。 */
     private fun Harness.feed(vararg parts: Pair<Sound, Double>): List<SpeechEvent> = collect {
@@ -299,6 +298,21 @@ class SpeechSegmenterTest {
     }
 
     @Test
+    fun 前の確定待ちに文末まで届いたらその文の古い途中認識は実行しない() {
+        val asr = HeavyRecognizer()
+        val speech = Harness(asr, profile, model = SpeechModel.COHERE_NANO, languages = SpeechLanguages(specified = "ja"),
+            latencyChunks = 20, oneJobPerLane = true)
+        speech.feed(Sound.JA to 0.4)
+        speech.segmenter.cut()
+        speech.feed(Sound.JA to 1.0, Sound.SILENCE to 0.6)
+        assertTrue(speech.submitted.any { it.priority == RecognitionPriority.PARTIAL })
+        // 先に区切った0.4秒と、次の1文（語尾の余白0.2秒を含む）だけで、両方の発話が残る。
+        assertEquals(listOf(4, 12), asr.transcribed.map { it / FRAME })
+        speech.feed(Sound.SILENCE to 2.5)
+        assertEquals(listOf("あ".repeat(4), "あ".repeat(10)), finals(speech.events).map { it.text })
+    }
+
+    @Test
     fun 文末の後は途中認識を頼まず同じカードで話し直したら再開する() {
         val speech = segmenter(SpeechLanguages(specified = "ja"))
         speech.feed(Sound.JA to 1.5)
@@ -319,7 +333,7 @@ class SpeechSegmenterTest {
     @Test
     fun 言語判定が文末の後に届いても途中認識を頼まない() {
         val speech = Harness(
-            HeavyRecognizer(), profile, heavy = true, languages = SpeechLanguages(setOf("ja", "ko")),
+            HeavyRecognizer(), profile, model = SpeechModel.COHERE_NANO, languages = SpeechLanguages(setOf("ja", "ko")),
             languageLatencyChunks = 20,
         )
         repeat(21) { speech.accept(FloatArray(FRAME) { Sound.JA.value }) }
@@ -339,9 +353,24 @@ class SpeechSegmenterTest {
 
     @Test
     fun 間を空けて違う言語で話し始めたら前の文までで区切る() {
-        val cards = finals(segmenter().feed(Sound.JA to 1.5, Sound.SILENCE to 1.0, Sound.KO to 1.5, Sound.SILENCE to 3.0))
+        val speech = segmenter()
+        val cards = finals(speech.feed(Sound.JA to 1.5, Sound.SILENCE to 1.0, Sound.KO to 1.5, Sound.SILENCE to 3.0))
         assertEquals(listOf("ja", "ko"), cards.map { it.lang })
-        assertTrue(cards[1].text.all { it == '가' })
+        assertEquals(listOf("あ".repeat(15), "가".repeat(15)), cards.map { it.text })
+        // 発話中の交代で文の途中を切ったときは、変わった区間を書き起こし直す。
+        assertTrue(speech.submitted.any { it.priority == RecognitionPriority.FINAL })
+    }
+
+    @Test
+    fun 文全体の判定で交代しても同じ文をもう一度書き起こさない() {
+        val speech = segmenter()
+        val events = speech.feed(Sound.JA to 0.8, Sound.SILENCE to 1.0, Sound.KO to 0.5, Sound.SILENCE to 3.0)
+        val cards = finals(events)
+        assertEquals(listOf("ja", "ko"), cards.map { it.lang })
+        assertEquals(listOf("あ".repeat(8), "가".repeat(5)), cards.map { it.text })
+        assertTrue(speech.traces.toString(), speech.traces.any { it.contains("話し手の交代（文：") })
+        assertEquals("ko", partials(events).last { it.text.isNotEmpty() }.lang)
+        assertEquals(2, speech.submitted.count { it.priority.urgent })
     }
 
     @Test
@@ -441,7 +470,7 @@ class SpeechSegmenterTest {
             }
             override fun close() = Unit
         }
-        val s = Harness(recognizer, profile, heavy = false, languages = SpeechLanguages(setOf("ja", "ko")))
+        val s = Harness(recognizer, profile, model = SpeechModel.SENSE_VOICE, languages = SpeechLanguages(setOf("ja", "ko")))
         val cards = finals(s.feed(Sound.JA to 20.0, Sound.SILENCE to 4.0))
         assertTrue(cards.size >= 2)
         assertTrue("${cards[0].durationMs}", cards[0].durationMs in 9_800L..10_600L)
@@ -507,7 +536,7 @@ class SpeechSegmenterTest {
      * 書き起こした音声の長さ・識別の回数・言語を指定した書き起こしの回数を覚える。
      */
     private inner class HeavyRecognizer(
-        override val judgesFinalTranscript: Boolean = false,
+        val judgesFinalTranscript: Boolean = false,
         /** 識別の結果を変える（受け取った音声の長さと、本来の判定から決める）。 */
         private val identifyAs: (samples: Int, lang: String?) -> String? = { _, lang -> lang },
     ) : SpeechRecognizer, LanguageIdentifier {
@@ -540,7 +569,8 @@ class SpeechSegmenterTest {
     }
 
     private fun phraseSegmenter(asr: SpeechRecognizer, latency: Int = 0) =
-        Harness(asr, profile, heavy = true, languages = SpeechLanguages(setOf("ja", "ko")), latencyChunks = latency)
+        Harness(asr, profile, if (asr is HeavyRecognizer && asr.judgesFinalTranscript) SpeechModel.QWEN3_ASR else SpeechModel.COHERE_NANO,
+            languages = SpeechLanguages(setOf("ja", "ko")), latencyChunks = latency)
 
     @Test
     fun 冒頭短文だけのカードは短文を誤分類した識別器より書き起こしの言語で確定する() {
@@ -549,6 +579,7 @@ class SpeechSegmenterTest {
         val card = finals(events).single()
         assertEquals("ja", card.lang)
         assertTrue(card.text.all { it == 'あ' })
+        assertEquals(0, asr.identified)
     }
 
     @Test
@@ -559,13 +590,13 @@ class SpeechSegmenterTest {
         val card = finals(speech.cut()).single()
         assertEquals("ja", card.lang)
         assertTrue(card.text.all { it == 'あ' })
+        assertEquals(0, asr.identified)
     }
 
     /** 識別器が韓国語の交代と判定した区間を、Qwen3-ASR が日本語で書き起こす。本文には試験用の文を使う。 */
     private fun outdoorLanguageMismatch(text: () -> String): Harness {
         val normal = FakeRecognizer(::soundOf)
         val asr = object : SpeechRecognizer, LanguageIdentifier {
-            override val judgesFinalTranscript = true
 
             override fun recognize(samples: FloatArray) = recognizeAs(samples, null)
 
@@ -583,7 +614,7 @@ class SpeechSegmenterTest {
 
             override fun close() = Unit
         }
-        return Harness(asr, profile, heavy = true, languages = SpeechLanguages(setOf("ja", "ko"), primary = "ja"))
+        return Harness(asr, profile, model = SpeechModel.QWEN3_ASR, languages = SpeechLanguages(setOf("ja", "ko"), primary = "ja"))
     }
 
     @Test
@@ -649,7 +680,6 @@ class SpeechSegmenterTest {
         val korean = "이어서 이야기해요"
         val requests = mutableListOf<String?>()
         val asr = object : SpeechRecognizer, LanguageIdentifier {
-            override val judgesFinalTranscript = true
             override fun recognize(samples: FloatArray) = recognizeAs(samples, null)
             override fun recognizeAs(samples: FloatArray, language: String?): Recognition {
                 requests += language
@@ -662,7 +692,7 @@ class SpeechSegmenterTest {
         // 話し手が決まっているカードの訂正と、話し手が未判定の短文での文字種判定を通す。
         for ((seconds, lang) in listOf(2.5 to "ko", 1.4 to null)) {
             val session = ConversationSession(self = Language.JA).apply { handle(Event.Started) }
-            val speech = Harness(asr, profile, heavy = true, languages = session.speechLanguages)
+            val speech = Harness(asr, profile, model = SpeechModel.QWEN3_ASR, languages = session.speechLanguages)
             val events = speech.feed(Sound.JA to seconds, Sound.SILENCE to 3.0)
             assertEquals(listOf(null, "ja"), requests.takeLast(2))
             val card = finals(events).single()
@@ -684,7 +714,7 @@ class SpeechSegmenterTest {
             override fun close() = Unit
         }
         val session = ConversationSession().apply { handle(Event.Started) }
-        val speech = Harness(asr, profile.copy(cardLanguageSeconds = 0.5f), heavy = false, languages = session.speechLanguages)
+        val speech = Harness(asr, profile.copy(cardLanguageSeconds = 0.5f), model = SpeechModel.SENSE_VOICE, languages = session.speechLanguages)
         val live = speech.feed(Sound.KO to 1.8)
         assertTrue(speech.traces.any { it.startsWith("カードの言語 ja") })
         val completed = speech.cut()
@@ -740,7 +770,7 @@ class SpeechSegmenterTest {
     fun カードの言語を判定できなければ同じ区間を繰り返さず広い区間で判定し直す() {
         // 3秒より短い区間は判定できない（会話の外の言語と判定する）識別
         val asr = HeavyRecognizer { samples, lang -> lang.takeIf { samples >= SAMPLE_RATE * 3 } }
-        val s = Harness(asr, profile, heavy = true, languages = SpeechLanguages(setOf("ja", "ko"), primary = "ja"))
+        val s = Harness(asr, profile, model = SpeechModel.COHERE_NANO, languages = SpeechLanguages(setOf("ja", "ko"), primary = "ja"))
         val events = s.feed(Sound.KO to 4.0, Sound.SILENCE to 3.0)
         val head = asr.identifiedWindows.filter { it >= SAMPLE_RATE * 2 }
         // 同じ長さの区間を何度も頼まない
@@ -751,7 +781,7 @@ class SpeechSegmenterTest {
     @Test
     fun 一番広い区間でも判定できなければ自分の言語として書き起こす() {
         val asr = HeavyRecognizer { _, _ -> null }
-        val s = Harness(asr, profile, heavy = true, languages = SpeechLanguages(setOf("ja", "ko"), primary = "ja"))
+        val s = Harness(asr, profile, model = SpeechModel.COHERE_NANO, languages = SpeechLanguages(setOf("ja", "ko"), primary = "ja"))
         // 最初の文はカードの言語が決まる前に終わる（言語を指定せずに書き起こしを頼む）
         val events = s.feed(Sound.JA to 2.5, Sound.SILENCE to 1.0, Sound.JA to 5.0, Sound.SILENCE to 3.0)
         // 文字は話し終わる前に出る（言語が決まらないまま待たない）
@@ -781,10 +811,37 @@ class SpeechSegmenterTest {
     }
 
     @Test
+    fun 話し中の区間で話し手が決まった文は全文を識別し直さずに書き起こす() {
+        for (judgeTranscript in listOf(false, true)) {
+            val speech = phraseSegmenter(HeavyRecognizer(judgesFinalTranscript = judgeTranscript))
+            val card = finals(speech.feed(Sound.JA to 3.5, Sound.SILENCE to 3.0)).single()
+            assertEquals("ja", card.lang)
+            assertEquals("あ".repeat(35), card.text)
+            assertEquals(listOf(RecognitionPriority.PHRASE), speech.submitted.filter { it.priority.urgent }.map { it.priority })
+        }
+    }
+
+    @Test
+    fun 前のカードの遅い判定が区切り後に届いても次のカードの初回判定を遅らせない() {
+        val speech = Harness(HeavyRecognizer(), profile, model = SpeechModel.COHERE_NANO, languages = SpeechLanguages(setOf("ja", "ko")),
+            languageLatencyChunks = 15, oneJobPerLane = true)
+        // 最初の2秒の言語判定だけが始まったところで手で区切り、すぐに次の話し手が話す。
+        repeat(21) { speech.accept(FloatArray(FRAME) { Sound.JA.value }) }
+        speech.segmenter.cut()
+        speech.feed(Sound.KO to 5.3, Sound.SILENCE to 3.6)
+        val session = ConversationSession(PartnerMode.KOREAN).apply { handle(Event.Started) }
+        speech.events.forEach { session.handle(Event.Speech(it)) }
+        assertEquals(listOf(true, false), session.turns.map { it.direction.mine })
+        assertEquals(listOf("あ".repeat(21), "가".repeat(53)), session.turns.map { it.original })
+        val watch = speech.submitted.first { it.card == 1L && it.priority == RecognitionPriority.LANGUAGE }
+        assertEquals(20L, watch.endAt / FRAME - 21)
+    }
+
+    @Test
     fun 言語の判定が遅いときは話し中の監視の間隔を延ばしてワーカーの時間を残す() {
         // 言語を自分で識別するモデル（SenseVoice）では、監視は書き起こしのワーカーで動く
         fun watches(languageLatency: Int): Int {
-            val s = Harness(FakeRecognizer(::soundOf), profile, heavy = false, languages = SpeechLanguages(setOf("ja", "ko")),
+            val s = Harness(FakeRecognizer(::soundOf), profile, model = SpeechModel.SENSE_VOICE, languages = SpeechLanguages(setOf("ja", "ko")),
                 languageLatencyChunks = languageLatency)
             s.feed(Sound.JA to 10.0, Sound.SILENCE to 3.0)
             return s.languagePurposes.count { it == "話し中の区間" }
@@ -798,7 +855,7 @@ class SpeechSegmenterTest {
     fun 文の判定が遅れて届いても文の頭で区切る() {
         // スコアは1.2秒遅れて届くので、判定より先に次の文が始まる
         val asr = HeavyRecognizer()
-        val s = Harness(asr, profile, heavy = true, languages = SpeechLanguages(setOf("ja", "ko")), languageLatencyChunks = 12)
+        val s = Harness(asr, profile, model = SpeechModel.COHERE_NANO, languages = SpeechLanguages(setOf("ja", "ko")), languageLatencyChunks = 12)
         val cards = finals(s.feed(Sound.KO to 3.0, Sound.SILENCE to 1.0, Sound.JA to 1.8, Sound.SILENCE to 4.0))
         assertEquals(listOf("ko", "ja"), cards.map { it.lang })
     }
@@ -806,7 +863,7 @@ class SpeechSegmenterTest {
     @Test
     fun 文の頭で区切ったとき移した文を途中結果として書き起こさない() {
         // 文の判定が遅れて届き、文を次のカードへ移す。移した文は文として書き起こすので、途中結果で同じ音声を書き起こさない
-        val s = Harness(HeavyRecognizer(), profile, heavy = true, languages = SpeechLanguages(setOf("ja", "ko")), languageLatencyChunks = 12)
+        val s = Harness(HeavyRecognizer(), profile, model = SpeechModel.COHERE_NANO, languages = SpeechLanguages(setOf("ja", "ko")), languageLatencyChunks = 12)
         s.feed(Sound.KO to 3.0, Sound.SILENCE to 1.0, Sound.JA to 1.8, Sound.SILENCE to 4.0)
         val next = s.submitted.filterIsInstance<RecognitionJob.Transcribe>().filter { it.card == 1L }
         assertEquals(RecognitionPriority.PHRASE, next.first().priority)
@@ -828,7 +885,7 @@ class SpeechSegmenterTest {
     @Test
     fun 境界を探している間に話し終わり次の人が話し始めても話し終わりで分ける() {
         // 境界の結果が5秒遅れて届くので、その前に話し終わりの無音（3秒）が過ぎ、次の発話が始まる
-        val s = Harness(HeavyRecognizer(), profile, heavy = true, languages = SpeechLanguages(setOf("ja", "ko")), seamLatencyChunks = 50)
+        val s = Harness(HeavyRecognizer(), profile, model = SpeechModel.COHERE_NANO, languages = SpeechLanguages(setOf("ja", "ko")), seamLatencyChunks = 50)
         val cards = finals(s.feed(Sound.JA to 5.0, Sound.KO to 2.5, Sound.SILENCE to 3.5, Sound.JA to 4.0, Sound.SILENCE to 6.0))
         assertEquals(listOf("ja", "ko", "ja"), cards.map { it.lang })
     }
@@ -838,7 +895,7 @@ class SpeechSegmenterTest {
         // 識別のワーカーが1件ずつ処理し、判定に0.7秒かかる。文が終わった直後に話し、区間の判定が文の判定の後ろの待ち行列に
         // 残ったまま（その後ろに次の文の判定が並んだまま）手で区切る。捨てた区間に結果を返さないと、カードが確定しなかった
         val s = Harness(
-            HeavyRecognizer(), profile, heavy = true, languages = SpeechLanguages(setOf("ja", "ko")),
+            HeavyRecognizer(), profile, model = SpeechModel.COHERE_NANO, languages = SpeechLanguages(setOf("ja", "ko")),
             languageLatencyChunks = 7, oneJobPerLane = true,
         )
         fun Harness.play(vararg parts: Pair<Sound, Double>) =
@@ -940,7 +997,7 @@ class SpeechSegmenterTest {
 
     @Test
     fun 区間が言語を聞き違えてもカードの書き起こしの言語で確定と途中結果の言語を決める() {
-        val s = Harness(ShortWindowMishearing(FakeRecognizer(::soundOf)), profile, heavy = false, languages = SpeechLanguages(setOf("ja", "ko")))
+        val s = Harness(ShortWindowMishearing(FakeRecognizer(::soundOf)), profile, model = SpeechModel.SENSE_VOICE, languages = SpeechLanguages(setOf("ja", "ko")))
         val events = s.feed(Sound.KO to 6.0, Sound.SILENCE to 3.0)
         val card = finals(events).single()
         assertEquals("ko", card.lang)
@@ -960,7 +1017,7 @@ class SpeechSegmenterTest {
     @Test
     fun 指定した言語で書き起こした結果の言語はカードの言語の根拠にしない() {
         val recognizer = SpecifiedLanguage(ShortWindowMishearing(FakeRecognizer(::soundOf)))
-        val s = Harness(recognizer, profile, heavy = false, languages = SpeechLanguages(setOf("ja", "ko")))
+        val s = Harness(recognizer, profile, model = SpeechModel.SENSE_VOICE, languages = SpeechLanguages(setOf("ja", "ko")))
         // 区間は日本語と聞き違え、書き起こしは韓国語。書き起こしの言語が指定の写しなら、区間で決めた日本語のまま
         assertEquals("ja", finals(s.feed(Sound.KO to 6.0, Sound.SILENCE to 3.0)).single().lang)
     }

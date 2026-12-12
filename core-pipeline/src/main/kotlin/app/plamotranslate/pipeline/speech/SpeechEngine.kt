@@ -114,7 +114,7 @@ interface SpeechEngine : AutoCloseable {
 
     /**
      * 確定した発話 [utterance]（[Utterance.id]）を、[language] として書き起こし直す（認識器に渡す言語のコードは、認識器が
-     * [SpeechRecognizer.languageCode] で決める）。利用者が発話の言語の
+     * [RecognitionPolicy.languageCode] で決める）。利用者が発話の言語の
      * 取り違えを直すときに使う。直近の発話（[SpeechEvent.Released] が届いていないもの）だけ書き起こせる。
      * 結果は [SpeechEvent.Retranscribed] か [SpeechEvent.RetranscribeFailed] で、頼んだ発話ごとに1回届く。同じ発話を待っている間に
      * 重ねて頼んだら、1つの結果にまとめる。[reset] をまたいでも待っている書き起こし直しは続け、[close] の後は届かない。
@@ -173,8 +173,6 @@ data class SpeechBreak(val at: Int, val sentence: Boolean)
 
 /** 音声を文字にし、言語を判定する。sherpa-onnx と llama.cpp の実装がある。 */
 interface SpeechRecognizer : AutoCloseable {
-    val judgesFinalTranscript: Boolean get() = false
-
     /** 書き起こし1回が借りる CPU の数（GPU で動くなら0）。同時に走る言語の識別は、予算からこの数を引いた中で数を選ぶ。 */
     val cpuThreads: Int get() = 0
 
@@ -188,15 +186,6 @@ interface SpeechRecognizer : AutoCloseable {
 
     /** ワーカーの要求。中断できる認識器はこのコルーチンの取消に従い、GPU を使うときは [priority] で利用権を待つ。 */
     suspend fun transcribe(samples: FloatArray, language: String?, priority: RecognitionPriority): Recognition = recognizeAs(samples, language)
-
-    /**
-     * 会話の言語 [language] を、この認識器に指定する言語のコード（[recognizeAs]）にする。既定は言語のコードで、中国語は字体によらず
-     * `zh`。言語の扱いが違う認識器は上書きする（SenseVoice は繁体字の中国語を広東語 `yue` として聞く）。
-     */
-    fun languageCode(language: Language): String = when (language) {
-        Language.ZH, Language.ZH_HANT -> "zh"
-        else -> language.code
-    }
 }
 
 /**

@@ -54,6 +54,8 @@ internal fun RecognitionSettings(
     DesktopLink(onClick = { expanded = !expanded }) { Text(if (expanded) "音声認識の詳細を閉じる" else "音声認識の詳細") }
     if (expanded) {
         val defaults = DesktopRecognitionSettings()
+        Text("スレッド数は音声認識モデルごとに保存します。その他の調整は全モデル共通です。",
+            style = MaterialTheme.typography.bodySmall)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(DesktopSize.gap)) {
             CountMenu("書き起こしのスレッド数", settings.transcribeThreads.takeIf { it > 0 }, "自動", 1..16, enabled) {
                 change(settings.copy(transcribeThreads = it ?: defaults.transcribeThreads))
@@ -75,6 +77,8 @@ internal fun RecognitionSettings(
                 change(settings.copy(vadMinSpeechSeconds = it?.div(1000f) ?: defaults.vadMinSpeechSeconds))
             }
         }
-        DesktopLink(onClick = { change(defaults.copy(model = settings.model)) }, enabled = enabled) { Text("調整を既定に戻す") }
+        DesktopLink(onClick = { change(defaults.copy(model = settings.model)) }, enabled = enabled) {
+            Text("このモデルのスレッド数と共通の調整を既定に戻す")
+        }
     }
 }

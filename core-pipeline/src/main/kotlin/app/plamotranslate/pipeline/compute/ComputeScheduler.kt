@@ -20,6 +20,10 @@ data class ComputeWork(
     val name: String = priority.name,
     val benchmark: ThreadBenchmark? = null,
     val exclusiveCpu: Boolean = false,
+    /** 同時に走る別の処理が使う本数。予算が縮んだときにも自動設定の上限を守る。 */
+    val reservedCpu: Int = 0,
+    /** 本数を変えられる依頼は、この組にまだ渡っていない分だけ空ける。 */
+    val reservedFor: ComputePriority? = null,
 ) {
     companion object {
         val Regular = ComputeWork()
@@ -80,14 +84,20 @@ class ComputeScheduler(private val log: (String) -> Unit = {}) {
                     .minWithOrNull(compareBy<Ticket> { it.work.priority }.thenBy { it.id }) ?: break
                 val running = active.filter { it.gpu == gpu }
                 val free = if (gpu || running.any { it.exclusive }) 0 else latest.budget - running.sumOf { it.granted }
-                val target = minOf(next.requested, latest.budget)
+                val target = minOf(next.requested, latest.availableAfter(next.work.reservedCpu))
+                // 別の処理が動いているときも、同時に進めたい組の分を二重に引かない。
+                val spare = next.work.reservedFor?.let { priority ->
+                    val reserved = minOf(next.work.reservedCpu, latest.budget - 1)
+                    (reserved - running.sumOf { if (it.work.priority == priority) it.granted else 0 })
+                        .coerceAtLeast(0)
+                } ?: 0
                 // 低い組が止められる形で持っている CPU は、軽い依頼の空きにも数える（優先度の順を、本数の決め方でも守る）。
                 val reclaimable = if (gpu) 0 else running
                     .filter { it.work.priority > next.work.priority && it.work.stop != StopMode.Finish }
                     .sumOf { it.granted }
                 val count = when {
                     gpu -> next.requested
-                    next.work.resize == ResizeCost.Cheap -> minOf(target, free + reclaimable)
+                    next.work.resize == ResizeCost.Cheap -> minOf(target, free + reclaimable - spare)
                     else -> target
                 }
                 val blocked = if (gpu) running.isNotEmpty() else

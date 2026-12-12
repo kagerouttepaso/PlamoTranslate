@@ -18,6 +18,7 @@ import app.plamotranslate.pipeline.translation.JobEngine
 import app.plamotranslate.pipeline.translation.ModelHost
 import app.plamotranslate.pipeline.translation.ModelOrigin
 import app.plamotranslate.pipeline.translation.PersistentCache
+import app.plamotranslate.pipeline.translation.MemoryCache
 import app.plamotranslate.pipeline.translation.SegmentUpdate
 import app.plamotranslate.pipeline.translation.TranslationStream
 import app.plamotranslate.pipeline.translation.translateOne
@@ -266,11 +267,15 @@ internal class DesktopTranslations(private val models: ModelHost<Path, out JobEn
     fun open(scope: CoroutineScope, options: TranslationStream.Options): TranslationStream =
         open(scope, options, persistent = null)
 
-    fun open(scope: CoroutineScope, options: TranslationStream.Options, persistent: PersistentCache?): TranslationStream =
+    fun open(scope: CoroutineScope, options: TranslationStream.Options, cache: MemoryCache): TranslationStream =
+        open(scope, options, persistent = null, cache = cache)
+
+    fun open(scope: CoroutineScope, options: TranslationStream.Options, persistent: PersistentCache?,
+             cache: MemoryCache = MemoryCache()): TranslationStream =
         TranslationStream(scope, {
             models.awaitEngine()?.let { (engine, ready) ->
                 val origin = DesktopModelCatalog.entries.firstOrNull { it.filename == ready.model.fileName.toString() }?.origin
                 TranslationStream.Backend(engine, origin ?: ModelOrigin(ready.model.toString(), 0), persistent)
             }
-        }, options)
+        }, options, cache)
 }

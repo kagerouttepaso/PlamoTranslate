@@ -6,6 +6,7 @@ import android.content.ClipboardManager
 import android.content.pm.PackageManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.viewModels
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -46,7 +47,6 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.viewModel
 import app.plamotranslate.llm.Language
 
 /**
@@ -56,22 +56,29 @@ import app.plamotranslate.llm.Language
  * 訳文は右端の🔊で読み上げる（2026-11-08、作者の要望、[ReadAloud]）。
  */
 class TextTranslateActivity : ComponentActivity() {
+    private val vm: TranslateViewModel by viewModels()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent { AppTheme {
             ThreadTrialDialog()
-            TextTranslateScreen(onBack = ::finish)
+            TextTranslateScreen(onBack = ::finish, vm = vm)
         } }
         // 読み上げの失敗は画面にいる間だけ出す。画面を離れたら読み上げのモデルを手放す
         ReadAloud.attach(this)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) vm.releaseVoice()
     }
 }
 
 private const val SPEECH_KEY = "text-output"
 
 @Composable
-private fun TextTranslateScreen(onBack: () -> Unit, vm: TranslateViewModel = viewModel()) {
+private fun TextTranslateScreen(onBack: () -> Unit, vm: TranslateViewModel) {
     val state by vm.state.collectAsStateWithLifecycle()
     val model by vm.model.collectAsStateWithLifecycle()
     val speaking by ReadAloud.speaking.collectAsStateWithLifecycle()

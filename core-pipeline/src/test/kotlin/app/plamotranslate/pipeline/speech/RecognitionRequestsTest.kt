@@ -1,5 +1,6 @@
 package app.plamotranslate.pipeline.speech
 
+import app.plamotranslate.llm.Language
 import app.plamotranslate.pipeline.speech.SpeechEngine.Companion.SAMPLE_RATE
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -13,9 +14,21 @@ class RecognitionRequestsTest {
     private val jobs = mutableListOf<RecognitionJob>()
     private var now = 0L
 
+    @Test fun 繁体字を指定した書き起こし直しと確定文の言語はモデルの方針に従う() {
+        val sense = SpeechModel.SENSE_VOICE.recognition
+        val qwen = SpeechModel.QWEN3_ASR.recognition
+        assertEquals("yue", sense.languageCode(Language.ZH_HANT))
+        assertEquals("zh", qwen.languageCode(Language.ZH_HANT))
+        assertEquals("zh", SpeechModel.COHERE_NANO.recognition.languageCode(Language.ZH_HANT))
+        assertEquals("ja", sense.finalLanguage(null, null, "ja"))
+        assertEquals(null, qwen.finalLanguage(null, null, "ja"))
+        assertEquals("en", qwen.finalLanguage(null, "en", "ja"))
+        assertEquals("ko", qwen.finalLanguage("ko", "en", "ja"))
+    }
+
     @Test
     fun `確定にはモデルの判定を使い途中は話者に従い固定入力では常に指定を守る`() {
-        val requests = RecognitionRequests(true, true, jobs::add, { now }, JobIds(), true)
+        val requests = RecognitionRequests(true, SpeechModel.QWEN3_ASR.recognition, jobs::add, { now }, JobIds())
         for (priority in listOf(RecognitionPriority.PARTIAL, RecognitionPriority.PHRASE, RecognitionPriority.FINAL)) {
             for (specified in listOf(null, "ko")) {
                 requests.transcribe(1, floatArrayOf(), 0, priority, "試験", SpeechLanguages(specified = specified), "ja", "en") {}
@@ -44,7 +57,7 @@ class RecognitionRequestsTest {
     }
 
     private suspend fun finalTranscript(groups: Set<String>?, recognizer: RecordingRecognizer): Recognition {
-        val requests = RecognitionRequests(true, true, jobs::add, { now }, JobIds(), true)
+        val requests = RecognitionRequests(true, SpeechModel.QWEN3_ASR.recognition, jobs::add, { now }, JobIds())
         lateinit var result: Recognition
         requests.transcribe(1, floatArrayOf(0.1f), 1, RecognitionPriority.FINAL, "確定",
             SpeechLanguages(groups), language = null, fallback = "ja") { result = it }
@@ -90,7 +103,9 @@ class RecognitionRequestsTest {
         assertEquals(listOf(null), recognizer.calls)
     }
 
-    private fun requests(heavy: Boolean) = RecognitionRequests(identifies = true, heavy = heavy, submit = { jobs += it }, clock = { now }, jobIds = JobIds())
+    private fun requests(heavy: Boolean) =
+        RecognitionRequests(identifies = heavy, policy = (if (heavy) SpeechModel.QWEN3_ASR else SpeechModel.SENSE_VOICE).recognition, submit = { jobs += it }, clock = { now }, jobIds = JobIds())
+            .apply { beginCard(0) }
 
     /** 途中結果を1件頼み、[millis] たってから結果を返す。 */
     private fun RecognitionRequests.partial(millis: Long, paced: Boolean = true) {

@@ -23,6 +23,9 @@ interface JobEngine {
  * 出し手の中の状態をほかのスレッドからも触るなら、出し手の側で同期する。
  */
 interface JobSource {
+    /** ほかへ譲るとき、まだ渡していない依頼があるか。[next] で先取りせずに調べる。分からなければ再開して確かめる。 */
+    fun hasPending(): Boolean = true
+
     /** 次に訳す依頼と、その番号（出し手が決める）。今は無ければ null。 */
     fun next(): Pair<Int, TranslationRequest>?
 
@@ -31,6 +34,9 @@ interface JobSource {
 
     /** [id] の生成が終わった（止めた場合も含む）。ここで足した依頼は、空いたシーケンスですぐ訳される。 */
     fun onFinished(id: Int)
+
+    /** 生成の上限や呼び手の指示で打ち切った。出力は表示に使えても、完訳として再利用はできない。 */
+    fun onTruncated(id: Int) = onFinished(id)
 
     /** [id] はシーケンス1本分のコンテキストに入らないので訳さなかった。シーケンスを1本にすれば訳せることがある。 */
     fun onTooLong(id: Int)
@@ -55,6 +61,7 @@ class SingleRequest(private val request: TranslationRequest) : JobSource {
 
     val text: String get() = synchronized(output) { output.toString() }
 
+    override fun hasPending() = !sent
     override fun next(): Pair<Int, TranslationRequest>? = if (sent) null else (0 to request).also { sent = true }
 
     override fun onText(id: Int, text: String): Boolean {

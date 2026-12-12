@@ -17,6 +17,9 @@ class ThreadTrials {
     private val samples = sortedMapOf<Int, List<Long>>()
     private val fastest get() = samples.values.minByOrNull { it[1] }
 
+    /** 別の実行先を比較する際、基準の計測結果を変更せずに打ち切り判定だけ引き継ぐ。 */
+    fun comparison() = ThreadTrials().also { it.samples.putAll(samples) }
+
     suspend fun measure(count: Int, sample: suspend () -> Long, log: (String) -> Unit): Long? {
         val warmup = sample()
         val slowestOfFastest = fastest?.last()

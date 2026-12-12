@@ -28,6 +28,10 @@ sealed interface RecognitionJob {
     /** ログに出す目的（話した言葉は含めない）。 */
     val purpose: String
 
+    /** 文の全体を判定・書き起こしする段階では、その文の途中結果はもうつなげない（[CardTranscript.stitchedEnd]）。 */
+    fun supersededBy(next: RecognitionJob): Boolean =
+        priority == RecognitionPriority.PARTIAL && next.card == card && next.priority.urgent && next.endAt > startAt
+
     /** 書き起こす言語を指定するか、モデルの判定を使うか、識別して指定するかを区別する。 */
     class Transcribe(
         override val id: Long,
@@ -173,9 +177,12 @@ class RecognitionQueue {
         return next
     }
 
-    /** [openCard] 以外のカードの、閉じたら要らないジョブ（途中結果と話し中の区間の判定。[RecognitionPriority.droppable]）を捨てて返す。 */
+    /** 閉じたカードの途中結果・区間の判定と、文末まで届いた文の古い途中結果を捨てて返す。 */
     fun dropStale(openCard: Long?): List<RecognitionJob> {
-        val stale = jobs.filter { it.priority.droppable && it.card != openCard }
+        val stale = jobs.filter { job ->
+            job.priority.droppable && job.card != openCard ||
+                job.priority == RecognitionPriority.PARTIAL && jobs.any(job::supersededBy)
+        }
         jobs.removeAll(stale)
         return stale
     }

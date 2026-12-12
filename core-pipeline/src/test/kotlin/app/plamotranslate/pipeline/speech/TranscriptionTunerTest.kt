@@ -2,6 +2,7 @@ package app.plamotranslate.pipeline.speech
 
 import app.plamotranslate.pipeline.compute.ThreadTrialBoard
 import app.plamotranslate.pipeline.compute.CpuTopology
+import app.plamotranslate.pipeline.diagnostics.InferenceTarget
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -13,7 +14,7 @@ class TranscriptionTunerTest {
     private fun candidates(n: Int, threads: Int = 0): List<TranscriptionCandidate> {
         val capacities = listOf(3L, 3L, 3L, 3L, 2L, 2L, 1L, 1L).take(n)
         val topology = CpuTopology(capacities.indices.associateWith { CpuTopology.Core(capacities[it].toInt(), capacities[it]) })
-        return topology.candidates(threads).map { TranscriptionCandidate(false, it, it) }
+        return topology.candidates(threads).map { TranscriptionCandidate(false, it) }
     }
     private var cpus = candidates(1)
     private val board = ThreadTrialBoard()
@@ -28,7 +29,7 @@ class TranscriptionTunerTest {
         override fun write(key: String, choice: TranscriptionChoice) { onWrite(); choices[key] = choice }
     }
 
-    private class Engine(val candidate: TranscriptionCandidate) : AutoCloseable {
+    private class Engine(var candidate: TranscriptionCandidate) : AutoCloseable {
         var trials = 0
         var closed = false
         override fun close() {
@@ -38,14 +39,18 @@ class TranscriptionTunerTest {
     }
 
     private val engines = mutableListOf<Engine>()
+    private val samples = mutableListOf<TranscriptionCandidate>()
     private val cpuTimes = mutableMapOf<TranscriptionCandidate, Long>()
     private var fallback: String? = null
     private val gpuPreparation = Mutex()
     private var gpuEntries = 0
     private var gpuEnds = 0
+    private var stable = true
+    @get:org.junit.Rule val temporary = org.junit.rules.TemporaryFolder()
+    private var directory: java.io.File? = null
     private suspend fun prepare(duration: Long, valid: Boolean = true,
         preference: TranscriptionPreference = TranscriptionPreference.AUTO, allowedGpu: Boolean = true,
-        range: IntRange = 1..cpus.maxOf { it.batch }): TranscriptionChoice {
+        range: IntRange = 1..cpus.maxOf { it.threads }): TranscriptionChoice {
         val (engine, choice) = TranscriptionTuner.prepare(cpus, allowedGpu && fallback == null, preference, environment, board, reference, store,
             { action -> gpuPreparation.withLock { gpuEntries++; action() } },
             { assertTrue(gpuPreparation.isLocked); true },
@@ -57,17 +62,53 @@ class TranscriptionTunerTest {
             }, { engine ->
                 assertEquals(engine.candidate.gpu, gpuPreparation.isLocked)
                 check(!engine.closed)
+                samples += engine.candidate
                 onTrial(engine.candidate)
                 engine.trials++
                 val gpu = engine.candidate.gpu
                 TranscriptionTuner.Sample(Recognition("hello", if (gpu && !valid) "ja" else "en"),
                     if (gpu) duration else cpuTimes.getOrDefault(engine.candidate, 100L))
-            }, range = range)
+            }, range = range, directory = directory, valid = { stable }, configureCpu = { engine, count ->
+                check(!engine.closed && !engine.candidate.gpu)
+                engine.candidate = TranscriptionCandidate(false, count)
+            })
         engine.use {
             assertEquals(listOf(engine), engines.filter { !it.closed })
             assertEquals(engine.candidate, choice.candidate)
         }
         return choice
+    }
+
+    @Test fun CPU指定と非対応端末ではGPUの準備を始めない() {
+        val supported = InferenceTarget(true, true)
+        assertFalse(TranscriptionPreference.CPU.target(supported) { error("GPU 準備") }.useGpu)
+        assertFalse(TranscriptionPreference.GPU.target(InferenceTarget(false, true)) { error("GPU 準備") }.useGpu)
+        assertFalse(TranscriptionPreference.AUTO.target(supported) { false }.useGpu)
+        assertTrue(TranscriptionPreference.AUTO.target(supported) { true }.useGpu)
+    }
+
+    @Test fun GPUドライバーの変更時はCPUの計測を繰り返さずに比較する() = runTest {
+        cpus = candidates(8)
+        directory = temporary.newFolder()
+        assertTrue(prepare(70).candidate.gpu)
+        assertTrue(samples.any { !it.gpu })
+        samples.clear()
+        environment = environment.copy(device = "別のドライバー")
+        assertTrue(prepare(70).candidate.gpu)
+        assertEquals(4, samples.size)
+        assertTrue(samples.all { it.gpu })
+    }
+
+    @Test fun 試走の途中でCPU構成が変わったら保存せず認識器を閉じる() = runTest {
+        cpus = candidates(8)
+        directory = temporary.newFolder()
+        onTrial = { stable = false }
+        val error = runCatching { prepare(70) }.exceptionOrNull()
+        assertTrue(error is CpuTopology.Changed)
+        assertTrue(choices.isEmpty())
+        assertTrue(directory!!.listFiles()!!.isEmpty())
+        assertTrue(engines.single().closed)
+        assertEquals(0, gpuEntries)
     }
 
     @Test fun `自動では境界を含めてGPUを採用し保存済みなら採用先だけをならす`() = runTest {
@@ -110,8 +151,8 @@ class TranscriptionTunerTest {
 
     @Test fun `CPU指定では最速の候補を保存し環境と候補が同じときだけ再利用する`() = runTest {
         val candidates = candidates(8)
-        assertEquals(listOf(TranscriptionCandidate(false, 4, 4), TranscriptionCandidate(false, 6, 6),
-            TranscriptionCandidate(false, 8, 8)), candidates)
+        assertEquals(listOf(TranscriptionCandidate(false, 4), TranscriptionCandidate(false, 6),
+            TranscriptionCandidate(false, 8)), candidates)
         val fastest = candidates[1]
         val preference = TranscriptionPreference.CPU
         cpus = candidates
@@ -120,25 +161,26 @@ class TranscriptionTunerTest {
         assertEquals(fastest, selected.candidate)
         assertEquals(selected, TranscriptionChoice.decode(choices.values.single().encode()))
         assertEquals(selected, prepare(1, preference = preference))
-        val neighbors = listOf(5, 7).map { TranscriptionCandidate(false, it, it) }
+        val neighbors = listOf(5, 7).map { TranscriptionCandidate(false, it) }
         val measured = candidates + neighbors
-        assertEquals(measured + fastest + fastest, engines.map { it.candidate })
-        assertEquals(listOf(4, 4, 3, 3, 3, 1, 1), engines.map { it.trials })
+        assertEquals(measured + fastest, samples.filterIndexed { i, candidate -> i == 0 || candidate != samples[i - 1] })
+        assertEquals(listOf(fastest, fastest), engines.map { it.candidate })
+        assertEquals(listOf(17, 1), engines.map { it.trials })
 
         environment = environment.copy(runtime = "別")
         assertEquals(selected, prepare(1, preference = preference))
         cpus = candidates(2)
-        assertEquals(listOf(TranscriptionCandidate(false, 2, 2)), cpus)
-        assertEquals(1, prepare(1, preference = preference).candidate.batch)
-        assertEquals(measured + fastest + cpus + candidates(1), engines.drop(7).map { it.candidate })
-        assertEquals(listOf(4, 4, 3, 3, 3, 1, 4, 4), engines.drop(7).map { it.trials })
+        assertEquals(listOf(TranscriptionCandidate(false, 2)), cpus)
+        assertEquals(1, prepare(1, preference = preference).candidate.threads)
+        assertEquals(listOf(fastest, candidates(1).single()), engines.drop(2).map { it.candidate })
+        assertEquals(listOf(17, 8), engines.drop(2).map { it.trials })
         assertEquals(0, gpuEntries)
         assertEquals(0, gpuEnds)
     }
 
     @Test fun `CPUはばらつき内の最小数を選びGPUは最速CPUと比べる`() = runTest {
         cpus = candidates(6)
-        cpuTimes[TranscriptionCandidate(false, 5, 5)] = 150L
+        cpuTimes[TranscriptionCandidate(false, 5)] = 150L
         val times = listOf(100L, 88L, 104L, 120L, 100L).iterator()
         onTrial = { candidate ->
             if (candidate == cpus.first()) cpuTimes[candidate] = times.next()
@@ -160,15 +202,15 @@ class TranscriptionTunerTest {
     @Test fun `スレッド数の明示時は指定した数で一度だけならす`() = runTest {
         cpus = candidates(8, threads = 5)
         val choice = prepare(100, preference = TranscriptionPreference.CPU, range = 5..5)
-        assertEquals(5, choice.candidate.batch)
+        assertEquals(5, choice.candidate.threads)
         assertEquals(1, engines.single().trials)
     }
 
     @Test fun `各段を端末の上限に収め同じ候補を一度だけ試す`() {
-        val four = TranscriptionCandidate(false, 4, 4)
+        val four = TranscriptionCandidate(false, 4)
         assertEquals(listOf(four), candidates(4))
         assertEquals(listOf(four), candidates(4, threads = 8))
-        assertEquals(listOf(four, TranscriptionCandidate(false, 6, 6)),
+        assertEquals(listOf(four, TranscriptionCandidate(false, 6)),
             candidates(6))
     }
 
@@ -177,7 +219,7 @@ class TranscriptionTunerTest {
         cpuTimes[cpus[1]] = 50L
         cpuTimes[cpus[2]] = 201L
         val choice = prepare(201)
-        assertEquals(listOf(4, 4, 3, 3, 3, 3, 1), engines.map { it.trials })
+        assertEquals(listOf(17, 3, 1), engines.map { it.trials })
         assertTrue(engines.all { it.closed })
         assertNull(fallback)
         assertEquals(cpus[1], choice.candidate)
@@ -191,7 +233,7 @@ class TranscriptionTunerTest {
         val selected = prepare(1, preference = TranscriptionPreference.CPU)
         cpus = candidates(4)
         assertEquals(selected, prepare(1, preference = TranscriptionPreference.CPU))
-        assertEquals(4, engines.last().trials)
+        assertTrue(engines.last().trials > 1)
         assertEquals(2, choices.size)
     }
 
@@ -207,8 +249,8 @@ class TranscriptionTunerTest {
         assertEquals(fastest, prepare(1, allowedGpu = false).candidate)
         assertEquals(fastest, prepare(1, allowedGpu = false).candidate)
         assertEquals(fastest, prepare(1, preference = TranscriptionPreference.CPU).candidate)
-        assertEquals(cpus + TranscriptionCandidate(false, 7, 7) + fastest + fastest + fastest, engines.map { it.candidate })
-        assertEquals(listOf(4, 4, 4, 3, 1, 1, 1), engines.map { it.trials })
+        assertEquals(listOf(fastest, fastest, fastest), engines.map { it.candidate })
+        assertEquals(listOf(15, 1, 1), engines.map { it.trials })
         assertEquals(0, gpuEntries)
         assertEquals(0, gpuEnds)
     }

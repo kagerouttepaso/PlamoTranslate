@@ -18,7 +18,11 @@ sealed interface TranscriptLanguage {
  * 認識のジョブ（[RecognitionJob]）を1件処理する（認識のワーカーのスレッドが呼ぶ。試験では同じスレッドから呼ぶ）。
  * 認識のインターフェース [recognizer] を、ジョブの種類に合わせて呼び分ける。
  */
-class RecognitionRunner(private val recognizer: SpeechRecognizer, private val identifier: LanguageIdentifier? = null) {
+class RecognitionRunner(
+    private val recognizer: SpeechRecognizer,
+    private val identifier: LanguageIdentifier? = null,
+    private val policy: RecognitionPolicy = SpeechModel.DEFAULT.recognition,
+) {
     private val identified = identifier?.let { IdentifiedRecognizer(it, recognizer) }
     /** ジョブを1件処理する（ワーカーのスレッド）。 */
     suspend fun run(job: RecognitionJob): RecognitionOutput = when (job) {
@@ -40,7 +44,7 @@ class RecognitionRunner(private val recognizer: SpeechRecognizer, private val id
         )
         is RecognitionJob.Language -> scored(job.samples, job.languages, job.priority, strict = true)
         is RecognitionJob.Seam -> RecognitionOutput.SeamFound(seam(job))
-        is RecognitionJob.Retranscribe -> RecognitionOutput.Transcribed(recognizer.transcribe(job.samples, recognizer.languageCode(job.language), job.priority))
+        is RecognitionJob.Retranscribe -> RecognitionOutput.Transcribed(recognizer.transcribe(job.samples, policy.languageCode(job.language), job.priority))
     }
 
     /**
@@ -83,9 +87,11 @@ class RecognitionRunner(private val recognizer: SpeechRecognizer, private val id
     }
 
     companion object {
-        /** 失敗したジョブ・捨てたジョブの結果（空）。確定を待たせ続けないため。 */
+        /** 実行しなかった途中認識の待ち時間は、次の認識の間隔に反映しない。確定に必要なジョブは空で返す。 */
         fun empty(job: RecognitionJob): RecognitionOutput = when (job) {
-            is RecognitionJob.Transcribe, is RecognitionJob.Retranscribe -> RecognitionOutput.Transcribed(Recognition("", null))
+            is RecognitionJob.Transcribe -> if (job.priority == RecognitionPriority.PARTIAL) RecognitionOutput.Cancelled
+                else RecognitionOutput.Transcribed(Recognition("", null))
+            is RecognitionJob.Retranscribe -> RecognitionOutput.Transcribed(Recognition("", null))
             is RecognitionJob.Language -> RecognitionOutput.Scored(null)
             is RecognitionJob.Seam -> RecognitionOutput.SeamFound(null)
         }

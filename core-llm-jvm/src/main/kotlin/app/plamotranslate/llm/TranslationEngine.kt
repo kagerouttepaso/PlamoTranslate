@@ -6,6 +6,9 @@ import app.plamotranslate.pipeline.translation.TranslationTurn
 import app.plamotranslate.pipeline.diagnostics.InferenceTarget
 import kotlinx.coroutines.ExecutorCoroutineDispatcher
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -21,6 +24,34 @@ import java.io.File
 import java.util.concurrent.Executors
 
 class TranslationException(message: String) : Exception(message)
+
+/**
+ * 同じ翻訳モデルへの依頼は、別の翻訳が待つときだけ今の組を訳し終えてから交代する。
+ * 設定変更と解放は新規の受付を止め、交代して待っている分も含めて先に受け付けた翻訳が終わるまで待つ。
+ */
+internal class TranslationQueue {
+    private val admission = Mutex()
+    private val modelLock = Mutex()
+    private val active = MutableStateFlow(0)
+
+    /** [translate] はほかの翻訳に譲り、まだ訳す文があれば true を返す。 */
+    suspend fun run(translate: suspend (hasWaiters: () -> Boolean) -> Boolean) {
+        admission.withLock { active.update { it + 1 } }
+        try {
+            do {
+                // 同じ受付の続き。受付を取り直すと、解放が先に入って残りを訳せなくなる。
+                val resume = modelLock.withLock { translate { active.value > 1 } }
+            } while (resume)
+        } finally {
+            active.update { it - 1 }
+        }
+    }
+
+    suspend fun exclusive(action: suspend () -> Unit) = admission.withLock {
+        active.first { it == 0 }
+        action()
+    }
+}
 
 /**
  * CPUで動かすときの細かい設定（2026-11-08、15T Pro（MediaTek）でアプリ内の生成がCLIの約200分の1に落ちたため、
@@ -56,7 +87,7 @@ class TranslationEngine private constructor(
     private var selectedThreads: Int,
     private var boost: Boolean,
 ) : JobEngine {
-    private val modelLock = Mutex()
+    private val translations = TranslationQueue()
     private val runtime get() = LlamaRuntime.process
 
     /**
@@ -71,23 +102,31 @@ class TranslationEngine private constructor(
     /**
      * [source] から依頼を受け取り、最大 [slots] 本（[MAX_PARALLEL] まで）を同時に訳す（2026-11-12）。
      * 1回の計算で全部のシーケンスを1トークンずつ進めるので、1件ずつ訳すより合計が速い。訳し終わったシーケンスには、ほかのシーケンスを
-     * 待たずにすぐ次の依頼を入れる（docs/設計/翻訳コア.md「複数の文を同時に訳す」）。[source] に依頼が無くなり、
+     * 待たずにすぐ次の依頼を入れる。別の翻訳や優先する処理が待っていれば、補充を止めて今の組で譲る。[source] に依頼が無くなり、
      * 全部のシーケンスが訳し終えたら戻る。戻り値は全部の依頼を合わせた生成トークン数。1文だけ訳すときも、シーケンス1本でこれを使う
      * （2026-11-12に1文用の入口と生成の処理を取り除いた。翻訳の契約を1本にするため）。
      */
-    override suspend fun run(slots: Int, source: JobSource, maxTokens: Int): Int =
-        modelLock.withLock {
+    override suspend fun run(slots: Int, source: JobSource, maxTokens: Int): Int {
+        val parallel = slots.coerceIn(1, MAX_PARALLEL)
+        var tokens = 0
+        translations.run { hasWaiters ->
             checkOpen()
             withContext(dispatcher) {
-                var tokens = 0
-                val parallel = slots.coerceIn(1, MAX_PARALLEL)
+                var yielded = false
                 ProcessCompute.borrow(usesGpu, selectedThreads, ComputeWork.Translation) { count, waiting ->
+                    // 計算資源を借り直したら、別の翻訳の待ちと残りの文を確認してから次の組を始める。
+                    if (yielded && (hasWaiters() || !source.hasPending())) return@borrow
+                    val turn = TranslationTurn(parallel) { hasWaiters() || waiting() }
                     runtime.native { LlamaNative.nativeConfigure(handle, boost, count) }
-                    tokens += translateBatch(parallel, source, maxTokens, TranslationTurn(parallel, waiting))
+                    tokens += translateBatch(parallel, source, maxTokens, turn)
+                    yielded = turn.yielded
                 }
-                tokens
+                // 最後の文の確定でも JNI は次を尋ねる。残りがなければモデルを取り直さずに返す。
+                yielded && source.hasPending()
             }
         }
+        return tokens
+    }
 
     private suspend fun translateBatch(slots: Int, source: JobSource, maxTokens: Int, turn: TranslationTurn): Int {
         val scope = currentCoroutineContext()
@@ -108,7 +147,8 @@ class TranslationEngine private constructor(
                 else -> 0
             }
 
-            override fun onFinished(id: Int) = source.onFinished(id)
+            override fun onFinished(id: Int, complete: Boolean) =
+                if (complete) source.onFinished(id) else source.onTruncated(id)
             override fun onTooLong(id: Int) = source.onTooLong(id)
         }
         val result = runtime.native { LlamaNative.nativeTranslateJobs(handle, slots, maxTokens, callback) }
@@ -125,7 +165,7 @@ class TranslationEngine private constructor(
      * 解放した後に届いた翻訳の依頼は [TranslationException] で失敗する（翻訳モデルの切り替え、2026-11-06）。
      */
     suspend fun close() = withContext(NonCancellable) {
-        modelLock.withLock {
+        translations.exclusive {
             if (!closed) {
                 closed = true
                 try {
@@ -139,7 +179,7 @@ class TranslationEngine private constructor(
 
     /** デバッグ計測の設定。次の貸出時に反映する。 */
     suspend fun configure(boost: Boolean, threads: Int = 0) =
-        modelLock.withLock {
+        translations.exclusive {
             checkOpen()
             this.boost = boost
             if (threads > 0) selectedThreads = threads
