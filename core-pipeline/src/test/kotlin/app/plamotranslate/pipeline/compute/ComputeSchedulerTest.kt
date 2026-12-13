@@ -123,6 +123,35 @@ class ComputeSchedulerTest {
         watching.cancel()
     }
 
+    @Test fun 文字認識は翻訳の残りで始め空きがないときだけ文の境目で譲ってもらう() = runTest {
+        val scheduler = ComputeScheduler()
+        val order = mutableListOf<String>()
+        scheduler.borrow(topology, false, 2, ComputeWork.Translation) { _, boundary ->
+            scheduler.borrow(topology, false, 3, ComputeWork.ImageReading) { n, _ ->
+                assertEquals(1, n)
+                assertFalse(boundary())
+            }
+        }
+        val granted = mutableListOf<Int>()
+        scheduler.borrow(topology, false, 3, ComputeWork.Translation) { n, boundary ->
+            granted += n
+            if (granted.size == 1) {
+                launch(start = CoroutineStart.UNDISPATCHED) {
+                    scheduler.borrow(topology, false, 1, ComputeWork.ImageReading) { count, _ ->
+                        assertEquals(1, count)
+                        order.add("認識")
+                    }
+                }
+                assertTrue(boundary())
+                order.add("区切り")
+            }
+        }
+        testScheduler.runCurrent()
+        // 文字認識の1本を確保した時点で、翻訳も残り2本で再開できる。
+        assertEquals(listOf(3, 2), granted)
+        assertEquals(listOf("区切り", "認識"), order)
+    }
+
     @Test fun 区切りで譲った依頼は後続より先に戻る() = runTest {
         val scheduler = ComputeScheduler()
         val order = mutableListOf<String>()

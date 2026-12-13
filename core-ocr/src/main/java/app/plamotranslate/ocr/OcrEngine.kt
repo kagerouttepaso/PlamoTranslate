@@ -31,11 +31,17 @@ enum class OcrLanguage {
 }
 
 /** 文字認識のインターフェース（CLAUDE.md「差し替え可能に作る」）。 */
-interface OcrEngine {
+interface OcrEngine : AutoCloseable {
     /**
      * 行を読み順（上から下、左から右）に並べて返す。[language] を決めると、その言語に要る認識器だけを動かす。
      * 戻ったら（取り消されて戻ったときも）[bitmap] にもう触らない。呼んだ側は、戻った後に画像を解放してよい。
      */
-    suspend fun recognize(bitmap: Bitmap, language: OcrLanguage = OcrLanguage.AUTO): List<OcrLine>
-    fun close()
+    suspend fun recognize(bitmap: Bitmap, language: OcrLanguage = OcrLanguage.AUTO): List<OcrLine> =
+        readPage(bitmap, language).lines
+
+    /** 通常の画像と白縁の文字を同じ入口で扱う。診断を求めた場合だけ途中の候補を残す。 */
+    suspend fun readPage(
+        bitmap: Bitmap, language: OcrLanguage, outlined: Boolean = false,
+        confidence: Float = ChoicePolicy.PADDLE_KO_MIN_CONFIDENCE, trace: Boolean = false,
+    ): OcrTraceResult
 }

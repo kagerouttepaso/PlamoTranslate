@@ -23,25 +23,35 @@ internal class PaddleRecognizer private constructor(
     private val vocab: List<String>,
 ) : AutoCloseable {
 
+    private val cache = LineCache()
+
+    fun newPage(collectHan: Boolean) = cache.newPage(collectHan)
+
     /** [box] の範囲を読む。読めなければ null。 */
-    fun recognize(bitmap: Bitmap, box: Rect, collectHanAlternatives: Boolean): PaddleReading? {
+    fun recognize(bitmap: Bitmap, box: Rect, page: LineCache.Page): PaddleReading? {
         var crop = Bitmap.createBitmap(bitmap, box.left, box.top, box.width(), box.height())
         if (crop.height >= crop.width * 1.5f) {
             // 縦書きの行は90度左に回して横書きとして読む
             val rotated = Bitmap.createBitmap(crop, 0, 0, crop.width, crop.height, Matrix().apply { postRotate(-90f) }, true)
-            crop.recycle()
+            if (crop !== bitmap) crop.recycle()
             crop = rotated
         }
         val nw = (HEIGHT * crop.width.toFloat() / crop.height).roundToInt().coerceIn(16, 3200)
         val resized = Bitmap.createScaledBitmap(crop, nw, HEIGHT, true)
-        crop.recycle()
-        val input = PaddleTensors.of(env, resized, MEAN, STD)
-        resized.recycle()
-        val reading = input.use {
-            session.run(mapOf(session.inputNames.first() to input)).use { out ->
-                val tensor = out[0] as OnnxTensor
-                val shape = tensor.info.shape   // [1, T, V]
-                PaddleCtc.decode(tensor.floatBuffer, shape[1].toInt(), shape[2].toInt(), vocab, collectHanAlternatives)
+        if (crop !== resized && crop !== bitmap) crop.recycle()
+        val pixels = IntArray(nw * HEIGHT)
+        try {
+            resized.getPixels(pixels, 0, nw, 0, 0, nw, HEIGHT)
+        } finally {
+            if (resized !== bitmap) resized.recycle()
+        }
+        val reading = page.read(pixels) {
+            PaddleTensors.of(env, pixels, nw, HEIGHT, MEAN, STD).use { input ->
+                session.run(mapOf(session.inputNames.first() to input)).use { out ->
+                    val tensor = out[0] as OnnxTensor
+                    val shape = tensor.info.shape
+                    PaddleCtc.decode(tensor.floatBuffer, shape[1].toInt(), shape[2].toInt(), vocab, page.collectHan)
+                }
             }
         }
         return reading.takeUnless { it.text.isBlank() }

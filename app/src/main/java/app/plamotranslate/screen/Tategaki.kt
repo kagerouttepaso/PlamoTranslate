@@ -32,7 +32,7 @@ object Tategaki {
 
     /** [width]×[height] に [text] が収まる最大の文字の大きさ（px）を探す。収まらなければ最小を返す。 */
     fun fit(text: String, width: Float, height: Float, minPx: Float, maxPx: Float): Pair<Float, Boolean> {
-        val n = chars(text).size.coerceAtLeast(1)
+        val n = text.count { !isSpace(it) }.coerceAtLeast(1)
         var size = maxPx
         while (size > minPx) {
             if (fits(n, size, width, height)) return size to true
@@ -53,9 +53,12 @@ object Tategaki {
         val size = paint.textSize
         val perColumn = (box.height() / (size * LINE)).toInt().coerceAtLeast(1)
         val metrics = paint.fontMetrics
-        chars(text).forEachIndexed { i, ch ->
+        var i = 0
+        for (ch in text) {
+            if (isSpace(ch)) continue
             val col = i / perColumn
             val row = i % perColumn
+            i++
             val cx = box.right - (col + 0.5f) * size * COLUMN
             val top = box.top + row * size * LINE
             // 字の中心が (cx, top + size/2) に来るようにする
@@ -78,8 +81,7 @@ object Tategaki {
         }
     }
 
-    /** 改行と空白を除いた1文字ずつの並び。 */
-    private fun chars(text: String): List<Char> = text.filterNot { it == '\n' || it == '\r' || it == ' ' || it == '　' }.toList()
+    private fun isSpace(c: Char) = c == '\n' || c == '\r' || c == ' ' || c == '　'
 }
 
 /** 重ね表示で使う縦書きの訳の枠。文字は枠に合わせて [OverlayStyle] の範囲で自動で縮める。 */
@@ -103,6 +105,7 @@ class VerticalTextView(context: Context) : View(context) {
 
     var text: String = ""
         set(value) {
+            if (field == value) return
             field = value
             invalidate()
         }
@@ -113,6 +116,7 @@ class VerticalTextView(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
+        if (text.isEmpty()) return
         val pad = PADDING_DP * resources.displayMetrics.density
         box.set(pad, pad, width - pad, height - pad)
         paint.textSize = Tategaki.fit(text, box.width(), box.height(), OverlayStyle.MIN_SP * density, OverlayStyle.MAX_SP * density).first

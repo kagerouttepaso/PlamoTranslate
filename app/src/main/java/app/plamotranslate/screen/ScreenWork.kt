@@ -19,6 +19,7 @@ import app.plamotranslate.pipeline.screen.ScreenSettings
 import app.plamotranslate.pipeline.screen.Thumb
 import app.plamotranslate.pipeline.translation.TranslationStream
 import kotlinx.coroutines.CompletableJob
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 
 /*
@@ -174,8 +175,10 @@ internal class TranslationRun(val startedAt: Long, private val stream: Translati
 /**
  * 1回の翻訳の作業と、工程ごとの結果。結果は工程ごとの入口からしか書けず、2度は書けない（[captured]・[laidOut]・[translating]）。
  */
-internal class Work(val session: Int) {
-    val job: CompletableJob = SupervisorJob()
+internal class Work(val session: Int, val startedAt: Long, parent: Job) {
+    /** 撮影の開始から最初に空でない訳を枠へ渡すまで。 */
+    var firstTextMillis: Long? = null
+    val job: CompletableJob = SupervisorJob(parent)
 
     /**
      * 撮影画像。撮る工程が置き、読む工程が受け取って（[takeImage]）持ち主になり、使い終えたら解放する。

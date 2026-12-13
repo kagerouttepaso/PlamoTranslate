@@ -1,17 +1,15 @@
 package app.plamotranslate.overlay
 
 import android.graphics.Bitmap
-import android.graphics.Color
 import android.graphics.Rect
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.sqrt
 
 /** 訳の枠に使う背景色と文字色。 */
 data class BoxColors(val background: Int, val text: Int) {
     companion object {
         /** 読み取れなかったときの既定（今までの暗い枠と白い文字）。 */
-        val DEFAULT = BoxColors(Color.rgb(28, 28, 34), Color.WHITE)
+        val DEFAULT = BoxColors(0xff1c1c22.toInt(), -1)
     }
 }
 
@@ -24,7 +22,7 @@ data class BoxColors(val background: Int, val text: Int) {
  */
 object ColorSampler {
     private const val RING = 3
-    private const val TEXT_DISTANCE = 90.0
+    private const val TEXT_DISTANCE = 90
 
     /** 訳の文字に求めるコントラスト比（WCAG 2.xのAAA、本文7:1）。以前は3未満だけ直していた。 */
     private const val MIN_CONTRAST = 7.0
@@ -39,45 +37,79 @@ object ColorSampler {
         }
         val pixels = IntArray(outer.width() * outer.height())
         bitmap.getPixels(pixels, 0, outer.width(), outer.left, outer.top, outer.width(), outer.height())
-        fun at(x: Int, y: Int) = pixels[(y - outer.top) * outer.width() + (x - outer.left)]
+        val inner = Rect(rect)
+        if (!inner.intersect(outer)) return BoxColors.DEFAULT
+        return colors(pixels, outer.width(), outer.height(), inner.left - outer.left, inner.top - outer.top,
+            inner.right - outer.left, inner.bottom - outer.top)
+    }
 
-        // 背景：外周の帯（幅RING）の画素の最頻色
-        val counts = HashMap<Int, Int>()
-        val sums = HashMap<Int, LongArray>()
-        for (y in outer.top until outer.bottom) {
-            for (x in outer.left until outer.right) {
-                val onRing = x < outer.left + RING || x >= outer.right - RING || y < outer.top + RING || y >= outer.bottom - RING
-                if (!onRing) continue
-                val c = at(x, y)
-                val key = (Color.red(c) shr 3 shl 10) or (Color.green(c) shr 3 shl 5) or (Color.blue(c) shr 3)
-                counts[key] = (counts[key] ?: 0) + 1
-                sums.getOrPut(key) { LongArray(3) }.let {
-                    it[0] += Color.red(c).toLong(); it[1] += Color.green(c).toLong(); it[2] += Color.blue(c).toLong()
+    /** 背景は外周だけを行順に数え、同数のときも従来の色を選ぶ。 */
+    internal fun colors(pixels: IntArray, width: Int, height: Int, left: Int, top: Int, right: Int, bottom: Int): BoxColors {
+        val bins = HashMap<Int, ColorBin>()
+        for (y in 0 until height) {
+            val row = y * width
+            fun count(from: Int, to: Int) {
+                for (x in from until to) {
+                    val c = pixels[row + x]
+                    val key = (r(c) shr 3 shl 10) or (g(c) shr 3 shl 5) or (b(c) shr 3)
+                    bins.getOrPut(key) { ColorBin() }.add(c)
+                }
+            }
+            if (y < RING || y >= height - RING || width <= RING * 2) count(0, width)
+            else {
+                count(0, RING)
+                count(width - RING, width)
+            }
+        }
+        val background = bins.values.maxBy { it.count }.mean()
+        val red = IntArray(256)
+        val green = IntArray(256)
+        val blue = IntArray(256)
+        val br = r(background)
+        val bg = g(background)
+        val bb = b(background)
+        var count = 0
+        for (y in top until bottom) {
+            for (i in y * width + left until y * width + right) {
+                val c = pixels[i]
+                val dr = r(c) - br
+                val dg = g(c) - bg
+                val db = b(c) - bb
+                if (dr * dr + dg * dg + db * db >= TEXT_DISTANCE * TEXT_DISTANCE) {
+                    red[r(c)]++
+                    green[g(c)]++
+                    blue[b(c)]++
+                    count++
                 }
             }
         }
-        val bgKey = counts.maxByOrNull { it.value }?.key ?: return BoxColors.DEFAULT
-        val n = counts.getValue(bgKey)
-        val s = sums.getValue(bgKey)
-        val background = Color.rgb((s[0] / n).toInt(), (s[1] / n).toInt(), (s[2] / n).toInt())
-
-        // 文字：枠の中で背景から十分に離れた画素の中央値（各色ごと）
-        val inner = Rect(rect).apply { intersect(outer) }
-        val rs = ArrayList<Int>(); val gs = ArrayList<Int>(); val bs = ArrayList<Int>()
-        for (y in inner.top until inner.bottom) {
-            for (x in inner.left until inner.right) {
-                val c = at(x, y)
-                if (distance(c, background) >= TEXT_DISTANCE) {
-                    rs += Color.red(c); gs += Color.green(c); bs += Color.blue(c)
-                }
+        // 値は 0〜255 なので、全画素を並べ替えず、従来の sorted()[size / 2] と同じ値を選ぶ。
+        fun median(channel: IntArray): Int {
+            var rank = count / 2
+            for (i in channel.indices) {
+                rank -= channel[i]
+                if (rank < 0) return i
             }
+            error("色の度数が一致しません")
         }
-        var text = if (rs.size >= 8) {
-            Color.rgb(rs.sorted()[rs.size / 2], gs.sorted()[gs.size / 2], bs.sorted()[bs.size / 2])
-        } else {
-            fallbackText(background)
-        }
+        val text = if (count >= 8) rgb(median(red), median(green), median(blue)) else fallbackText(background)
         return BoxColors(background, readable(text, background))
+    }
+
+    private class ColorBin {
+        var count = 0
+        private var red = 0L
+        private var green = 0L
+        private var blue = 0L
+
+        fun add(c: Int) {
+            count++
+            red += r(c)
+            green += g(c)
+            blue += b(c)
+        }
+
+        fun mean() = rgb((red / count).toInt(), (green / count).toInt(), (blue / count).toInt())
     }
 
     /**
@@ -116,13 +148,6 @@ object ColorSampler {
         val hi = maxOf(r(c), g(c), b(c))
         val lo = minOf(r(c), g(c), b(c))
         return if (hi == 0) 0.0 else (hi - lo).toDouble() / hi
-    }
-
-    private fun distance(x: Int, y: Int): Double {
-        val dr = (r(x) - r(y)).toDouble()
-        val dg = (g(x) - g(y)).toDouble()
-        val db = (b(x) - b(y)).toDouble()
-        return sqrt(dr * dr + dg * dg + db * db)
     }
 
     /** WCAGの相対輝度。 */

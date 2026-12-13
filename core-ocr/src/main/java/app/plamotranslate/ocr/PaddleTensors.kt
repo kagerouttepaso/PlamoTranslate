@@ -12,6 +12,10 @@ internal object PaddleTensors {
         val h = bitmap.height
         val pixels = IntArray(w * h)
         bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+        return of(env, pixels, w, h, mean, std)
+    }
+
+    fun of(env: OrtEnvironment, pixels: IntArray, w: Int, h: Int, mean: FloatArray, std: FloatArray): OnnxTensor {
         val plane = w * h
         val data = FloatArray(3 * plane)
         for (i in 0 until plane) {

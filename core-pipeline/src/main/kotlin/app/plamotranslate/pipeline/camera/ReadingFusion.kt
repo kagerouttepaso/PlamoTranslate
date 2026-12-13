@@ -21,13 +21,20 @@ object ReadingFusion {
 
     /** [readings] を合わせる。[backbone] は土台にする読み取りの位置、[weights] は読み取りごとの票の重み（0より大きい）。 */
     fun fuse(readings: List<String>, backbone: Int, weights: List<Double> = List(readings.size) { 1.0 }): Fused {
-        val base = readings[backbone].codePoints().toArray()
+        val text = readings[backbone]
         val total = weights.sum()
-        if (base.isEmpty() || total <= 0.0) return Fused(readings[backbone], 0.0)
+        if (text.isEmpty() || total <= 0.0) return Fused(text, 0.0)
+        if (readings.all { it == text }) return Fused(text, 1.0)
+        val base = text.codePoints().toArray()
         // 位置ごとの票（-1 は抜け）と、間ごとに挟まった文字列の票
         val at = List(base.size) { HashMap<Int, Double>() }
         val between = List(base.size + 1) { HashMap<String, Double>() }
-        readings.forEachIndexed { k, r -> align(base, r.codePoints().toArray(), weights[k], at, between) }
+        readings.forEachIndexed { k, r ->
+            // 土台と同じ文には抜けも挿入もないため、編集距離の表は要らない。票を足す順番は保つ。
+            if (r == text) {
+                for (i in base.indices) at[i].merge(base[i], weights[k], Double::plus)
+            } else align(base, r.codePoints().toArray(), weights[k], at, between)
+        }
         val out = StringBuilder()
         var sum = 0.0
         for (i in 0..base.size) {

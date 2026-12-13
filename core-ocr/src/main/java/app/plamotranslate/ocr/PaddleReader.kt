@@ -3,11 +3,12 @@ package app.plamotranslate.ocr
 import ai.onnxruntime.OrtSession
 import android.graphics.Bitmap
 import android.graphics.Rect
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.withContext
 import java.io.File
-import kotlin.coroutines.coroutineContext
 
 /**
  * PP-OCR の認識器。検出（[PaddleDetector]）を1回動かし、見つけた行ごとに、求められた認識器（[PaddleRecognizer]）を当てる。
@@ -15,37 +16,60 @@ import kotlin.coroutines.coroutineContext
  */
 internal class PaddleReader(
     private val detector: PaddleDetector,
-    private val recognizers: Map<Source, PaddleRecognizer>,
+    private val dir: File,
+    private val threads: Int,
 ) : LineReader {
-    override val sources: Set<Source> = recognizers.keys
-    override val heavy = true
+    private val recognizers = mutableMapOf<Source, PaddleRecognizer>()
+    private val attempted = mutableSetOf<Source>()
+    val sources: Set<Source> get() = recognizers.keys
+
+    /** 画像は1枚ずつ受け付ける。必要になったモデルだけを開き、失敗した場合は ML Kit の読みを残す。 */
+    fun prepare(wanted: Set<Source>) {
+        for ((source, files) in PaddleModels.recognizers) {
+            if (source !in wanted || !attempted.add(source)) continue
+            val recognizer = runCatching {
+                options(1).use { PaddleRecognizer.load(File(dir, files.model), File(dir, files.dict), it) }
+            }.getOrNull()
+            if (recognizer != null) recognizers[source] = recognizer
+        }
+    }
 
     override suspend fun read(
         bitmap: Bitmap,
         wanted: Set<Source>,
         language: OcrLanguage,
         trace: Boolean,
-    ): LineReading = withContext(Dispatchers.Default) {
+    ): LineReading = coroutineScope {
         val use = recognizers.filterKeys { it in wanted }
-        if (use.isEmpty()) return@withContext LineReading(emptyMap())
+        if (use.isEmpty()) return@coroutineScope LineReading(emptyMap())
         var detSize: String? = null
         val onInputSize: ((Int, Int) -> Unit)? = if (trace) {
             { w, h -> detSize = "${w}x${h}" }
         } else null
         val boxes = detector.detect(bitmap, onInputSize)
-        val lines = use.keys.associateWith { mutableListOf<Candidate>() }
-        for (box in boxes) {
-            for ((source, recognizer) in use) {
-                coroutineContext.ensureActive()
-                val collectHanAlternatives = ChineseOcrText.applies(language, source)
-                val recognized = recognizer.recognize(bitmap, box, collectHanAlternatives)
-                if (recognized == null && !trace) continue
-                // 診断では認識器ごとの候補を Rect の参照で区別する。
-                val bounds = if (trace) Rect(box) else box
-                lines.getValue(source) += Candidate(
-                    recognized?.text.orEmpty(), bounds, source, recognized?.confidence, recognized?.hanAlternatives,
-                )
-            }
+        // 検出は画像全体を並列計算し、認識は同じセッションで複数行を1本ずつ処理する。
+        // 処理が終わった順でなく、検出順で候補を渡す。
+        val lines = use.mapValues { (source, recognizer) ->
+            val collectHan = ChineseOcrText.applies(language, source)
+            val next = AtomicInteger()
+            val cache = recognizer.newPage(collectHan)
+            val result = arrayOfNulls<Candidate>(boxes.size)
+            List(minOf(threads, boxes.size)) {
+                async {
+                    while (true) {
+                        ensureActive()
+                        val index = next.getAndIncrement()
+                        val box = boxes.getOrNull(index) ?: break
+                        val recognized = recognizer.recognize(bitmap, box, cache)
+                        if (recognized == null && !trace) continue
+                        result[index] = Candidate(
+                            recognized?.text.orEmpty(), if (trace) Rect(box) else box,
+                            source, recognized?.confidence, recognized?.hanAlternatives,
+                        )
+                    }
+                }
+            }.awaitAll()
+            result.filterNotNull()
         }
         LineReading(lines, detSize = detSize)
     }
@@ -56,22 +80,13 @@ internal class PaddleReader(
     }
 
     companion object {
-        /**
-         * [dir]（端末の `files/models/ocr/`）にあるモデルから作る。ファイルの並びは [PaddleModels]。
-         * 読めない認識器だけを外し（壊れたモデルが、ほかの認識器を道連れにしない）、検出か認識器が1つも無ければ null（ML Kit だけで動く）。
-         */
-        fun load(dir: File, threads: Int = 4): PaddleReader? {
-            val options = OrtSession.SessionOptions().apply { setIntraOpNumThreads(threads) }
-            val detector = runCatching { PaddleDetector.load(File(dir, PaddleModels.DETECTOR), options) }.getOrNull() ?: return null
-            val recognizers = PaddleModels.recognizers.mapNotNull { (source, files) ->
-                runCatching { PaddleRecognizer.load(File(dir, files.model), File(dir, files.dict), options) }.getOrNull()
-                    ?.let { source to it }
-            }.toMap()
-            if (recognizers.isEmpty()) {
-                detector.close()
-                return null
-            }
-            return PaddleReader(detector, recognizers)
+        private fun options(threads: Int) = OrtSession.SessionOptions().apply { setIntraOpNumThreads(threads) }
+
+        fun load(dir: File, threads: Int): PaddleReader? {
+            val detector = runCatching {
+                options(threads).use { PaddleDetector.load(File(dir, PaddleModels.DETECTOR), it) }
+            }.getOrNull() ?: return null
+            return PaddleReader(detector, dir, threads)
         }
     }
 }

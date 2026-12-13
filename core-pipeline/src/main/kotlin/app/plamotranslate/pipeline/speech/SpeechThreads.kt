@@ -1,7 +1,7 @@
 package app.plamotranslate.pipeline.speech
 
 import app.plamotranslate.pipeline.compute.CpuTopology
-import app.plamotranslate.pipeline.compute.ResizeCost
+import app.plamotranslate.pipeline.compute.CpuAllocation
 
 /**
  * 同時に走る書き起こしと言語識別の要求。0 は自動、識別なしは null。
@@ -25,7 +25,7 @@ class SpeechThreads(val transcription: Int = 0, val identification: Int? = null)
 
     fun bindIdentifier(identifier: LanguageIdentifier?) {
         if (transcription == 0 && identifier != null) {
-            partial = partial.copy(resize = ResizeCost.Cheap, reservedCpu = identifier.identificationThreads,
+            partial = partial.copy(allocation = CpuAllocation.Flexible, reservedCpu = identifier.identificationThreads,
                 reservedFor = RecognitionPriority.LANGUAGE.work.priority)
         }
     }

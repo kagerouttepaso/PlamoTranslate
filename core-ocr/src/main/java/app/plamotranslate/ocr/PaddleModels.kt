@@ -5,6 +5,9 @@ package app.plamotranslate.ocr
  * （ModelCatalog）もここを参照する。検出はどの認識器にも漫画用のものを使う。
  */
 object PaddleModels {
+    /** 検出は最大4本の1回の推論、行の認識は1本ずつ最大4行並行で行う。 */
+    internal fun threads(limit: Int) = minOf(4, limit)
+
     const val DETECTOR = "manga/det.onnx"
     const val MANGA_REC = "manga/rec.onnx"
     const val MANGA_DICT = "manga/dict.txt"

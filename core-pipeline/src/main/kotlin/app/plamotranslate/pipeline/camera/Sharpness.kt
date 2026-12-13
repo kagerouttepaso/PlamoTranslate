@@ -33,13 +33,16 @@ object Sharpness {
         }
         val tone = variance(g)
         if (tone < 1e-6) return null
-        val lap = DoubleArray((w - 2) * (h - 2))
-        var k = 0
+        // ラプラシアンの値は次の画素で使わないため、行全体の配列を作らずに集計する。
+        var sum = 0.0
+        var squareSum = 0.0
         for (y in 1 until h - 1) for (x in 1 until w - 1) {
             val i = y * w + x
-            lap[k++] = g[i - 1] + g[i + 1] + g[i - w] + g[i + w] - 4 * g[i]
+            val lap = g[i - 1] + g[i + 1] + g[i - w] + g[i + w] - 4 * g[i]
+            sum += lap
+            squareSum += lap * lap
         }
-        return variance(lap) / tone
+        return variance(sum, squareSum, (w - 2) * (h - 2)) / tone
     }
 
     private fun luma(c: Int): Double =
@@ -53,7 +56,10 @@ object Sharpness {
             sum += v
             sq += v * v
         }
-        val n = values.size
+        return variance(sum, sq, values.size)
+    }
+
+    private fun variance(sum: Double, sq: Double, n: Int): Double {
         val mean = sum / n
         return (sq / n - mean * mean).coerceAtLeast(0.0)
     }

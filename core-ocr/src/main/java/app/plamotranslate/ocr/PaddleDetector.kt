@@ -29,13 +29,17 @@ internal class PaddleDetector private constructor(
         val nh = max(32, (bitmap.height * scale / 32).roundToInt() * 32)
         onInputSize?.invoke(nw, nh)
         val resized = Bitmap.createScaledBitmap(bitmap, nw, nh, true)
-        val input = PaddleTensors.of(env, resized, MEAN, STD)
-        if (resized !== bitmap) resized.recycle()
-        val prob = session.run(mapOf(session.inputNames.first() to input)).use { out ->
-            val buffer = (out[0] as OnnxTensor).floatBuffer
-            FloatArray(buffer.remaining()).also { buffer.get(it) }
+        val input = try {
+            PaddleTensors.of(env, resized, MEAN, STD)
+        } finally {
+            if (resized !== bitmap) resized.recycle()
         }
-        input.close()
+        val prob = input.use {
+            session.run(mapOf(session.inputNames.first() to it)).use { out ->
+                val buffer = (out[0] as OnnxTensor).floatBuffer
+                FloatArray(buffer.remaining()).also { buffer.get(it) }
+            }
+        }
 
         val sx = bitmap.width.toFloat() / nw
         val sy = bitmap.height.toFloat() / nh
@@ -51,18 +55,21 @@ internal class PaddleDetector private constructor(
             visited[start] = true
             var minX = nw; var minY = nh; var maxX = 0; var maxY = 0
             var sum = 0f
+            fun visit(q: Int) {
+                if (visited[q] || prob[q] <= THRESH) return
+                visited[q] = true
+                queue[tail++] = q
+            }
             while (head < tail) {
                 val p = queue[head++]
                 val x = p % nw
                 val y = p / nw
                 sum += prob[p]
                 minX = min(minX, x); maxX = max(maxX, x); minY = min(minY, y); maxY = max(maxY, y)
-                for (q in intArrayOf(p - 1, p + 1, p - nw, p + nw)) {
-                    if (q < 0 || q >= prob.size || visited[q] || prob[q] <= THRESH) continue
-                    if ((q == p - 1 && x == 0) || (q == p + 1 && x == nw - 1)) continue
-                    visited[q] = true
-                    queue[tail++] = q
-                }
+                if (x > 0) visit(p - 1)
+                if (x < nw - 1) visit(p + 1)
+                if (y > 0) visit(p - nw)
+                if (y < nh - 1) visit(p + nw)
             }
             if (tail < 9 || sum / tail < BOX_THRESH) continue
             val w = maxX - minX + 1

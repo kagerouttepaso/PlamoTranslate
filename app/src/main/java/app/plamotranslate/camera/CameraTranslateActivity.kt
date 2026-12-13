@@ -50,6 +50,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -73,7 +74,6 @@ import app.plamotranslate.pipeline.camera.CameraSession
 import app.plamotranslate.overlay.shortName
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
@@ -86,7 +86,7 @@ class CameraTranslateActivity : ComponentActivity() {
     private lateinit var translator: LiveTranslator
     private lateinit var previewView: PreviewView
     private lateinit var analysisExecutor: ExecutorService
-    private val busy = AtomicBoolean(false)
+    private var analysis: ImageAnalysis? = null
     private val preferences by lazy { CameraPreferences(this) }
     private var showComputeMonitor by mutableStateOf(false)
     private var camera: Camera? = null
@@ -164,37 +164,41 @@ class CameraTranslateActivity : ComponentActivity() {
                 .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                 .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
                 .build()
-            analysis.setAnalyzer(analysisExecutor, ::analyze)
+            this.analysis = analysis
+            if (!paused) analysis.setAnalyzer(analysisExecutor, ::analyze)
             provider.unbindAll()
             camera = provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
         }, ContextCompat.getMainExecutor(this))
     }
 
-    /** 文字認識が終わるまで次のコマは捨てる（最新のコマだけを読む）。一時停止中も捨てる。 */
+    /**
+     * 読み終わるまで CameraX にコマを返さず、待ち行列と間引きを KEEP_ONLY_LATEST に任せる。
+     * 先に返してしまうと、捨てるコマまで RGBA に変換してこの関数を呼ぶことになる。
+     */
     private fun analyze(image: ImageProxy) {
-        if (paused || !busy.compareAndSet(false, true)) {
+        if (paused) {
             image.close()
             return
         }
-        val startedAt = SystemClock.uptimeMillis()
-        val bitmap = try {
-            image.toUprightBitmap()
-        } finally {
+        val job = try {
+            val rotation = deviceRotation
+            val startedAt = SystemClock.uptimeMillis()
+            val bitmap = image.toUprightBitmap()
+            val captureMillis = SystemClock.uptimeMillis() - startedAt
+            lifecycleScope.launch { translator.process(bitmap, rotation, captureMillis) }
+        } catch (error: Throwable) {
             image.close()
+            throw error
         }
-        val captureMillis = SystemClock.uptimeMillis() - startedAt
-        lifecycleScope.launch {
-            try {
-                // 一時停止中に読み終えたコマを採るかは、中核の制御が決める
-                translator.process(bitmap, deviceRotation, captureMillis)
-            } finally {
-                busy.set(false)
-            }
-        }
+        // 画面を閉じ、コルーチンが本体に入らずに終わっても必ず解放する。
+        job.invokeOnCompletion { image.close() }
     }
 
-    /** 一時停止したら、読むのを止めてそのコマを固定する（見えている文は訳し続ける）。 */
-    private fun togglePause() = translator.setPaused(!paused)
+    /** 一時停止中も映像の表示は維持し、文字認識に使うコマの変換だけを止める。 */
+    private fun togglePause() {
+        translator.setPaused(!paused)
+        if (paused) analysis?.clearAnalyzer() else analysis?.setAnalyzer(analysisExecutor, ::analyze)
+    }
 
     private fun chooseTableMode(table: Boolean) = applySettings(CameraSession.Settings.of(source, target, table))
 
@@ -232,6 +236,7 @@ class CameraTranslateActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        analysis?.clearAnalyzer()
         analysisExecutor.shutdown()
         translator.close()
         super.onDestroy()
@@ -242,14 +247,16 @@ class CameraTranslateActivity : ComponentActivity() {
         val frame by translator.frame.collectAsStateWithLifecycle()
         val paused by translator.paused.collectAsStateWithLifecycle()
         val model by EngineHolder.state.collectAsStateWithLifecycle()
+        val status by remember { derivedStateOf { statusText(frame, paused) } }
         Box(Modifier.fillMaxSize().background(Color.Black)) {
             AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
-            val still = frame
-            if (paused && still != null) {
-                Image(
-                    still.bitmap.asImageBitmap(), contentDescription = null,
-                    contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(),
-                )
+            if (paused) {
+                frame?.bitmap?.let { bitmap ->
+                    Image(
+                        remember(bitmap) { bitmap.asImageBitmap() }, contentDescription = null,
+                        contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(),
+                    )
+                }
             }
             AndroidView(
                 factory = { CameraOverlayView(it) },
@@ -264,7 +271,7 @@ class CameraTranslateActivity : ComponentActivity() {
                 ) {
                     TextButton(onClick = ::finish) { Text("←", fontSize = 22.sp, color = Color.White) }
                     Text(
-                        statusText(frame, paused),
+                        status,
                         color = Color.White,
                         style = MaterialTheme.typography.labelMedium,
                         modifier = Modifier.weight(1f),

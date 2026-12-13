@@ -36,11 +36,18 @@ object Yokogaki {
         // 収まる最大の大きさを二分探索で探す（流し込みの1文字ごとに組み直すので、上から1つずつ試すより速くする）
         var lo = minSp
         var hi = maxSp
+        var best: StaticLayout? = null
         while (lo < hi) {
             val mid = (lo + hi + 1) / 2
-            if (build(mid).height <= height) lo = mid else hi = mid - 1
+            val trial = build(mid)
+            if (trial.height <= height) {
+                lo = mid
+                best = trial
+            } else hi = mid - 1
         }
-        val layout = build(lo)
+        // 最小サイズ以外は探索中に組んだものがある。最後に試した別のサイズを描画に持ち越さない。
+        val layout = best ?: build(lo)
+        paint.textSize = lo * spPx
         return layout to (layout.height <= height)
     }
 
@@ -81,6 +88,7 @@ class HorizontalTextView(context: Context, private val center: Boolean) : View(c
 
     var text: String = ""
         set(value) {
+            if (field == value) return
             field = value
             layout = null
             invalidate()
@@ -97,6 +105,7 @@ class HorizontalTextView(context: Context, private val center: Boolean) : View(c
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
+        if (text.isEmpty()) return
         val pad = OverlayStyle.H_PADDING_DP * resources.displayMetrics.density
         box.set(pad, 0f, width - pad, height.toFloat())
         val current = layout ?: Yokogaki.fit(

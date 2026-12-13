@@ -26,15 +26,20 @@ object ScreenChange {
         val cols = COLS
         val rows = maxOf(1, Math.round(height.toFloat() / width * cols))
         val values = IntArray(cols * rows)
-        for (r in 0 until rows) for (c in 0 until cols) {
-            var sum = 0
-            for (sy in 0 until 3) for (sx in 0 until 3) {
-                val x = ((c + (sx + 0.5f) / 3) * width / cols).toInt().coerceIn(0, width - 1)
-                val y = ((r + (sy + 0.5f) / 3) * height / rows).toInt().coerceIn(0, height - 1)
-                sum += luminance(x, y)
-            }
-            values[r * cols + c] = sum / 9
+        // 同じ列の読み取り位置は全行で共通。行ごとに左から順に読んでバッファを行き来しない。
+        val xs = IntArray(cols * 3) { i ->
+            ((i / 3 + (i % 3 + 0.5f) / 3) * width / cols).toInt().coerceIn(0, width - 1)
         }
+        for (r in 0 until rows) {
+            for (sy in 0 until 3) {
+                val y = ((r + (sy + 0.5f) / 3) * height / rows).toInt().coerceIn(0, height - 1)
+                for (c in 0 until cols) {
+                    val k = c * 3
+                    values[r * cols + c] += luminance(xs[k], y) + luminance(xs[k + 1], y) + luminance(xs[k + 2], y)
+                }
+            }
+        }
+        for (i in values.indices) values[i] /= 9
         return Thumb(width, height, cols, rows, values)
     }
 
@@ -42,7 +47,9 @@ object ScreenChange {
     fun luminanceOf(argb: Int): Int = (((argb shr 16) and 0xFF) * 3 + ((argb shr 8) and 0xFF) * 6 + (argb and 0xFF)) / 10
 
     /** [boxes]（画面の座標）に少しでもかかるセルを true にする。 */
-    fun mask(thumb: Thumb, boxes: List<Box>): BooleanArray {
+    fun mask(thumb: Thumb, boxes: List<Box>): BooleanArray = mask(thumb, boxes, 0)
+
+    private fun mask(thumb: Thumb, boxes: List<Box>, margin: Int): BooleanArray {
         val mask = BooleanArray(thumb.values.size)
         val cellW = thumb.width.toFloat() / thumb.cols
         val cellH = thumb.height.toFloat() / thumb.rows
@@ -51,7 +58,13 @@ object ScreenChange {
             val c1 = ((r.right - 1) / cellW).toInt().coerceIn(0, thumb.cols - 1)
             val r0 = (r.top / cellH).toInt().coerceIn(0, thumb.rows - 1)
             val r1 = ((r.bottom - 1) / cellH).toInt().coerceIn(0, thumb.rows - 1)
-            for (row in r0..r1) for (col in c0..c1) mask[row * thumb.cols + col] = true
+            if (c0 > c1 || r0 > r1) continue
+            val left = maxOf(0, c0 - margin)
+            val right = minOf(thumb.cols, c1 + margin + 1)
+            for (row in maxOf(0, r0 - margin)..minOf(thumb.rows - 1, r1 + margin)) {
+                val offset = row * thumb.cols
+                mask.fill(true, offset + left, offset + right)
+            }
         }
         return mask
     }
@@ -62,17 +75,9 @@ object ScreenChange {
      */
     fun ring(thumb: Thumb, boxes: List<Box>, margin: Int): BooleanArray {
         val inside = mask(thumb, boxes)
-        val ring = BooleanArray(inside.size)
-        for (row in 0 until thumb.rows) for (col in 0 until thumb.cols) {
-            if (!inside[row * thumb.cols + col]) continue
-            for (dr in -margin..margin) for (dc in -margin..margin) {
-                val r = row + dr
-                val c = col + dc
-                if (r < 0 || c < 0 || r >= thumb.rows || c >= thumb.cols) continue
-                val i = r * thumb.cols + c
-                if (!inside[i]) ring[i] = true
-            }
-        }
+        // 各セルから周囲へ広げる代わりに、長方形ごとに広げてから枠全体を除く。
+        val ring = mask(thumb, boxes, margin)
+        for (i in ring.indices) if (inside[i]) ring[i] = false
         return ring
     }
 

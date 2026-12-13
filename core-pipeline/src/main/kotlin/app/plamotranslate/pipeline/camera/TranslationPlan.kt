@@ -10,7 +10,9 @@ import kotlin.math.hypot
 /** 訳す順番の決め方（[CameraSession] の訳す計画。docs/設計/カメラ翻訳.md「翻訳」）。 */
 object TranslationPlan {
     /** 訳す候補の段落。[id] は段落の番号（[CameraParagraph.objectId]）、[settled] は読み取りがそろったか。 */
-    data class Candidate(val id: Long, val text: String, val box: Box, val settled: Boolean)
+    data class Candidate(val id: Long, val text: String, val box: Box, val settled: Boolean) {
+        internal val key = key(text)
+    }
 
     /**
      * [candidates] から、[needs] が true のものを [free] 件まで選ぶ。読み取りがそろった段落を先に、その中では画面の中央
@@ -25,8 +27,8 @@ object TranslationPlan {
         val chosen = mutableListOf<Candidate>()
         for (c in ordered) {
             if (chosen.size >= free) break
-            val k = key(c.text)
-            if (k.isEmpty() || !needs(c) || chosen.any { similar(key(it.text), k) }) continue
+            val k = c.key
+            if (k.value.isEmpty() || !needs(c) || chosen.any { similar(it.key, k) }) continue
             chosen += c
         }
         return chosen

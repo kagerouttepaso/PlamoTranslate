@@ -11,12 +11,13 @@ import kotlinx.coroutines.job
 
 enum class ComputePriority { Critical, Interactive, Normal, Speculative }
 enum class StopMode { Finish, Cancel, Boundary }
-enum class ResizeCost { Reload, Cheap }
+/** 必要数を待つ、低い組が譲れる分まで使う、空きがあればその分だけで始める。 */
+enum class CpuAllocation { Fixed, Flexible, SpareFirst }
 
 data class ComputeWork(
     val priority: ComputePriority = ComputePriority.Normal,
     val stop: StopMode = StopMode.Finish,
-    val resize: ResizeCost = ResizeCost.Reload,
+    val allocation: CpuAllocation = CpuAllocation.Fixed,
     val name: String = priority.name,
     val benchmark: ThreadBenchmark? = null,
     val exclusiveCpu: Boolean = false,
@@ -27,7 +28,8 @@ data class ComputeWork(
 ) {
     companion object {
         val Regular = ComputeWork()
-        val Translation = ComputeWork(stop = StopMode.Boundary, resize = ResizeCost.Cheap, name = "翻訳")
+        val ImageReading = ComputeWork(ComputePriority.Interactive, allocation = CpuAllocation.SpareFirst, name = "文字認識")
+        val Translation = ComputeWork(stop = StopMode.Boundary, allocation = CpuAllocation.Flexible, name = "翻訳")
     }
 }
 
@@ -97,7 +99,8 @@ class ComputeScheduler(private val log: (String) -> Unit = {}) {
                     .sumOf { it.granted }
                 val count = when {
                     gpu -> next.requested
-                    next.work.resize == ResizeCost.Cheap -> minOf(target, free + reclaimable - spare)
+                    next.work.allocation == CpuAllocation.SpareFirst -> minOf(target, free - spare)
+                    next.work.allocation == CpuAllocation.Flexible -> minOf(target, free + reclaimable - spare)
                     else -> target
                 }
                 val blocked = if (gpu) running.isNotEmpty() else
@@ -106,7 +109,7 @@ class ComputeScheduler(private val log: (String) -> Unit = {}) {
                     if (!gpu) {
                         val minimum = when {
                             next.exclusive -> latest.budget
-                            next.work.resize == ResizeCost.Cheap -> maxOf(1, count)
+                            next.work.allocation != CpuAllocation.Fixed -> maxOf(1, count)
                             else -> target
                         }
                         addAll(preempt(next, running, minimum - free))

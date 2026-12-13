@@ -36,8 +36,8 @@ class StartJudge(private val p: StartParams) {
         if (thumb != null) {
             recent.addLast(thumb)
             while (recent.size > p.medianOf) recent.removeFirst()
-            val t = if (p.medianOf >= 3) ScreenChange.median(recent.toList()) else thumb
-            val active = if (p.ignoreActive && recent.size >= 3) ScreenChange.active(recent.toList()) else null
+            val t = if (p.medianOf >= 3) ScreenChange.median(recent) else thumb
+            val active = if (p.ignoreActive && recent.size >= 3) ScreenChange.active(recent) else null
             val mask = own?.let { ScreenChange.union(it, active) } ?: active
             val prev = previous
             previous = t
@@ -101,7 +101,7 @@ class ValidityJudge(private val p: ValidityParams) {
 
         recent.addLast(raw)
         while (recent.size > p.medianOf) recent.removeFirst()
-        val t = if (p.medianOf >= 3 && recent.size >= 3) ScreenChange.median(recent.toList()) else raw
+        val t = if (p.medianOf >= 3 && recent.size >= 3) ScreenChange.median(recent) else raw
 
         val ringLimit = p.ring
         if (ringLimit != null && boxes.isNotEmpty()) {
@@ -115,7 +115,7 @@ class ValidityJudge(private val p: ValidityParams) {
         }
         val outside = p.outside
         if (watchOutside && outside != null) {
-            val changed = ScreenChange.changedFraction(ref, t, ownMask)
+            val changed = if (t === raw) switched else ScreenChange.changedFraction(ref, t, ownMask)
             if (changed >= outside) return Validity.Invalid("画面が変わった", changed)
         }
         return Validity.Valid

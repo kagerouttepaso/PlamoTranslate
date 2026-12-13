@@ -31,6 +31,7 @@ import kotlin.math.min
 class CameraOverlayView(context: Context) : View(context) {
     var frame: LiveFrame? = null
         set(value) {
+            if (field === value) return
             field = value
             invalidate()
         }
@@ -41,12 +42,16 @@ class CameraOverlayView(context: Context) : View(context) {
         style = Paint.Style.STROKE
         color = Color.argb(200, 255, 255, 255)
     }
-    private val text = TextPaint(Paint.ANTI_ALIAS_FLAG)
+    /** 同じ枠の途中訳が変わらない間は、文字サイズの探索と改行を繰り返さない。保持するのは現在の枠の分だけ。 */
+    private class Fitted(val text: String, val width: Int, val height: Float, val scale: Float, val layout: StaticLayout)
+    private val fitted = mutableListOf<Fitted?>()
     private val minPx = context.spToPx(7f)
     private val maxPx = context.spToPx(26f)
 
     override fun onDraw(canvas: Canvas) {
-        val f = frame ?: return
+        val f = frame ?: return fitted.clear()
+        while (fitted.size < f.boxes.size) fitted.add(null)
+        if (fitted.size > f.boxes.size) fitted.subList(f.boxes.size, fitted.size).clear()
         val (matrix, scale) = toScreen(f)
         // 正立した画像の座標で描く。画面上の大きさ（文字・余白・線）は画像の画素に直す
         val pad = density * 2 / scale
@@ -57,7 +62,10 @@ class CameraOverlayView(context: Context) : View(context) {
         canvas.concat(matrix)
         // 先に訳のない枠線、後から訳を描く（訳の下に枠線が透けないように）
         f.boxes.forEachIndexed { i, box ->
-            if (box.translation == null) canvas.drawRoundRect(rects[i], pad, pad, outline)
+            if (box.translation == null) {
+                fitted[i] = null
+                canvas.drawRoundRect(rects[i], pad, pad, outline)
+            }
         }
         f.boxes.forEachIndexed { i, box ->
             val translation = box.translation ?: return@forEachIndexed
@@ -65,10 +73,9 @@ class CameraOverlayView(context: Context) : View(context) {
             fill.color = box.colors.background
             fill.alpha = 240
             canvas.drawRoundRect(area, pad, pad, fill)
-            text.color = box.colors.text
             canvas.save()
             canvas.clipRect(area)
-            drawFitted(canvas, translation, area, pad, scale)
+            drawFitted(canvas, i, translation, box.colors.text, area, pad, scale)
             canvas.restore()
         }
         canvas.restore()
@@ -88,20 +95,31 @@ class CameraOverlayView(context: Context) : View(context) {
     private fun available(i: Int, rects: List<RectF>, bounds: RectF, pad: Float): RectF {
         val r = rects[i]
         val h = r.height()
-        val others = rects.filterIndexed { j, _ -> j != i }
-        // 同じ段落：横に重なり、上下に行の高さの4倍以内にある行
-        val column = others.filter { it.left < r.right && it.right > r.left && abs(it.centerY() - r.centerY()) < h * 4 }
-        // 広げるのは元の幅の半分まで（大きすぎる枠がほかの物を覆わないように。2026-11-06、作者の指摘）
-        var right = min(max(r.right, column.maxOfOrNull { it.right } ?: r.right), r.right + r.width() / 2)
-        // 右隣（縦に重なり、右にある）の手前で止める
-        others.filter { it.top < r.bottom && it.bottom > r.top && it.left >= r.right - h / 2 }
-            .minOfOrNull { it.left }?.let { right = max(r.right, min(right, it - pad)) }
-        right = min(right, bounds.right)
-        // 次の行（横に重なり、下にある）の手前まで
-        val below = others.filter { it.left < right && it.right > r.left && it.top >= r.centerY() }
-            .minOfOrNull { it.top }
+        var columnRight = r.right
+        var neighbor = Float.POSITIVE_INFINITY
+        for (j in rects.indices) {
+            if (j == i) continue
+            val other = rects[j]
+            // 同じ段落の右端と、右隣の文字の左端を一度に探す。
+            if (other.left < r.right && other.right > r.left && abs(other.centerY() - r.centerY()) < h * 4) {
+                columnRight = max(columnRight, other.right)
+            }
+            if (other.top < r.bottom && other.bottom > r.top && other.left >= r.right - h / 2) {
+                neighbor = min(neighbor, other.left)
+            }
+        }
+        // 広げるのは元の幅の半分まで。隣のボタンやセルを覆わない。
+        val limit = min(columnRight, r.right + r.width() / 2)
+        val right = min(max(r.right, min(limit, neighbor - pad)), bounds.right)
+        // 右端を決めた範囲にかかる次の行の上端を探す。
+        var below = Float.POSITIVE_INFINITY
+        for (j in rects.indices) {
+            if (j == i) continue
+            val other = rects[j]
+            if (other.left < right && other.right > r.left && other.top >= r.centerY()) below = min(below, other.top)
+        }
         // 下に行がなければ、行の高さの半分まで（背の高い枠が倍の大きさにならないように）
-        val bottom = if (below != null) max(r.bottom, min(below - pad / 2, r.bottom + h)) else r.bottom + h / 2
+        val bottom = if (below.isFinite()) max(r.bottom, min(below - pad / 2, r.bottom + h)) else r.bottom + h / 2
         return RectF(r.left - pad, r.top - pad, right + pad, min(bottom, bounds.bottom))
     }
 
@@ -109,10 +127,22 @@ class CameraOverlayView(context: Context) : View(context) {
      * 範囲に収まる最大の文字の大きさで描く。大きさは画面上の 7〜26sp を、画像の画素（÷[scale]）に直して使う。
      * 最小の大きさでも収まらなければ、はみ出す分は切られる（呼ぶ側で clip）。
      */
-    private fun drawFitted(canvas: Canvas, s: String, area: RectF, pad: Float, scale: Float) {
+    private fun drawFitted(canvas: Canvas, index: Int, s: String, color: Int, area: RectF, pad: Float, scale: Float) {
         val w = (area.width() - pad * 2).toInt().coerceAtLeast(1)
+        val h = area.height()
+        val old = fitted[index]
+        val layout = if (old != null && old.text == s && old.width == w && old.height == h && old.scale == scale) old.layout
+        else fit(s, w, h, pad, scale).also { fitted[index] = Fitted(s, w, h, scale, it) }
+        layout.paint.color = color
+        canvas.translate(area.left + pad, area.top + ((h - layout.height) / 2).coerceAtLeast(0f))
+        layout.draw(canvas)
+    }
+
+    private fun fit(s: String, w: Int, h: Float, pad: Float, scale: Float): StaticLayout {
+        // StaticLayout は渡した描画用のペンを参照し続ける。別の枠の文字サイズで上書きしない。
+        val text = TextPaint(Paint.ANTI_ALIAS_FLAG)
         val minSize = minPx / scale
-        var size = min(maxPx / scale, area.height() * 0.8f).coerceAtLeast(minSize)
+        var size = min(maxPx / scale, h * 0.8f).coerceAtLeast(minSize)
         var layout: StaticLayout
         while (true) {
             text.textSize = size
@@ -121,10 +151,8 @@ class CameraOverlayView(context: Context) : View(context) {
                 .setIncludePad(false)
                 .setLineSpacing(0f, 0.95f)
                 .build()
-            if (layout.height <= area.height() - pad || size <= minSize) break
+            if (layout.height <= h - pad || size <= minSize) return layout
             size -= 1f / scale
         }
-        canvas.translate(area.left + pad, area.top + ((area.height() - layout.height) / 2).coerceAtLeast(0f))
-        layout.draw(canvas)
     }
 }

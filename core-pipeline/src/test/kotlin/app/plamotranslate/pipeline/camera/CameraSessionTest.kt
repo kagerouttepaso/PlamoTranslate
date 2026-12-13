@@ -10,7 +10,6 @@ import app.plamotranslate.pipeline.translation.SequentialCore
 import app.plamotranslate.pipeline.translation.intakeFor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -213,8 +212,21 @@ class CameraSessionTest {
         assertEquals(Effect.OpenStream(menu.copy(target = Language.EN).options), effects.single())
         // 開くまでは渡さない。前のストリームの番号の結果は無視する
         assertTrue(s.handle(Event.Final(id, "古い訳")).isEmpty())
-        assertNull(s.boxes().single().translation)
-        assertEquals(listOf("cold brew coffee"), submitted(s.handle(Event.StreamOpened)))
+        assertTrue(s.boxes().isEmpty())
+        assertTrue(submitted(s.handle(Event.StreamOpened)).isEmpty())
+        assertEquals(listOf("cold brew coffee"), submitted(s.readTwice("cold brew coffee")))
+    }
+
+    @Test fun 停止中に訳先を変えたら翻訳対象から外れた行を残さない() {
+        val s = session()
+        s.readTwice("한국어 메뉴")
+        s.handle(Event.Paused)
+        val old = s.readEpoch
+        assertTrue(s.handle(Event.SettingsChanged(menu.copy(target = Language.KO))).contains(Effect.ReadStill))
+        assertTrue(submitted(s.handle(Event.StreamOpened)).isEmpty())
+        s.handle(Event.Read(lines("한국어 메뉴"), null, still = true, epoch = old))
+        s.handle(Event.Read(emptyList(), null, still = true, epoch = s.readEpoch))
+        assertTrue(s.boxes().isEmpty())
     }
 
     @Test
@@ -306,6 +318,39 @@ class CameraSessionTest {
         assertEquals(emptyList<Effect>(), s.handle(Event.Read(lines("Other text"), screen)))
         // 止めた画像の読み直しは、表示するコマを差し替えない
         assertFalse(s.handle(Event.Read(lines("Hello world"), screen = null, still = true)).contains(Effect.ShowFrame))
+    }
+
+    @Test
+    fun 同じコマの確定訳が届けば探しても無かった似た原文も描き直す() {
+        val s = session()
+        val id = ids(s.readTwice("cold brew coffees", "cold brew coffee")).single()
+        assertTrue(s.boxes().all { it.translation == null })
+        s.handle(Event.Final(id, "水出しコーヒー"))
+        assertEquals(List(2) { "水出しコーヒー" }, s.boxes().map { it.translation })
+    }
+
+    @Test
+    fun 一時停止直前の読み取りが再開後に届いても止めたコマの読み直しが届いても混ぜない() {
+        val s = session()
+        s.readTwice("first frame")
+        val before = s.readEpoch
+        s.handle(Event.Paused)
+        val still = s.readEpoch
+        s.handle(Event.Resumed)
+        assertTrue(s.handle(Event.Read(lines("late frame"), screen, epoch = before)).isEmpty())
+        assertTrue(s.handle(Event.Read(lines("late still"), screen, still = true, epoch = still)).isEmpty())
+        assertEquals("first frame", s.boxes().single().source)
+        assertTrue(s.handle(Event.Read(lines("fresh frame"), screen, epoch = s.readEpoch)).contains(Effect.ShowFrame))
+    }
+
+    @Test
+    fun 言語を変更して戻しても前の言語の読み取りを採用しない() {
+        val s = session()
+        val old = s.readEpoch
+        s.handle(Event.SettingsChanged(menu.copy(source = Language.KO)))
+        s.handle(Event.SettingsChanged(menu))
+        assertTrue(s.handle(Event.Read(lines("old result"), screen, epoch = old)).isEmpty())
+        assertEquals(0, s.stats().read)
     }
 
     @Test

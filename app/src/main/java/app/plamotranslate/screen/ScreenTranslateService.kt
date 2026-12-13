@@ -13,7 +13,6 @@ import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
-import android.graphics.Bitmap
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Handler
@@ -26,14 +25,9 @@ import app.plamotranslate.EngineHolder
 import app.plamotranslate.AdvancedPreferences
 import app.plamotranslate.R
 import app.plamotranslate.log.Logs
-import app.plamotranslate.models.ModelCatalog
 import app.plamotranslate.models.TranslationModel
 import app.plamotranslate.pipeline.translation.ModelState
-import app.plamotranslate.AndroidCpuCompute
-import app.plamotranslate.ocr.MultiScriptOcr
-import app.plamotranslate.ocr.OcrCandidateTrace
 import app.plamotranslate.overlay.toBox
-import app.plamotranslate.pipeline.compute.ComputeWaitObserver
 import app.plamotranslate.pipeline.screen.SceneProfile
 import app.plamotranslate.pipeline.screen.ScreenChange
 import app.plamotranslate.pipeline.screen.ScreenSession
@@ -63,7 +57,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /**
  * 画面翻訳のフォアグラウンドサービス（docs/設計/画面翻訳.md）。
@@ -78,7 +71,8 @@ import kotlinx.coroutines.withContext
  * 状態・判定器・作業の材料は、すべてメインスレッドで触る。
  */
 class ScreenTranslateService : Service() {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val lifetime = SupervisorJob()
+    private val scope = CoroutineScope(lifetime + Dispatchers.Main)
     private var projection: MediaProjection? = null
     private var capturer: ScreenCapturer? = null
     private var button: FloatingButton? = null
@@ -89,7 +83,7 @@ class ScreenTranslateService : Service() {
     private var touchWatcher: TouchWatcher? = null
     private val preferences by lazy { ScreenPreferences(this) }
     private val advancedPreferences by lazy { AdvancedPreferences(this) }
-    private val ocr by lazy { MultiScriptOcr(ModelCatalog.ocrDir(this), AndroidCpuCompute) }
+    private val pageReader = lazy { ScreenPageReader(this) }
 
     /** 翻訳のメモリのキャッシュ。1回の翻訳ごとに開く翻訳のストリームで共有する（モデルを切り替えても捨てず、品質で選ぶ。永続キャッシュを消したら捨てる）。 */
     private val memoryCache = MemoryCache()
@@ -285,7 +279,7 @@ class ScreenTranslateService : Service() {
      * 場面の設定が数枚を重ねるなら、続けて撮って中央値の1枚にする（[FrameStack]）。工程の中身（言語・まとめ方など）もここで決める。
      */
     private fun capture(session: Int) {
-        val w = Work(session).also { work = it }
+        val w = Work(session, SystemClock.uptimeMillis(), lifetime).also { work = it }
         val capturer = capturer ?: return dispatch(SessionEvent.Captured(session, ok = false))
         val profile = profile
         val choice = LayoutChoice.of(preferences.source, preferences.settings, profile)
@@ -299,7 +293,11 @@ class ScreenTranslateService : Service() {
                 debugOverlay?.clear()
                 delay(HIDE_SETTLE_MS)
                 // 消した後に描かれた画面（1フレーム＝約16ms後以降に届いたもの）を使う
-                captureScreen(capturer, since = hiddenAt + 16, profile, requireFresh = computeOverlay != null || hadDebugOverlay)
+                capturer.capture(since = hiddenAt + 16, profile, requireFresh = computeOverlay != null || hadDebugOverlay)
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                Logs.w("画面翻訳: 撮影に失敗しました", error)
+                null
             } finally {
                 if (work === w) {
                     button?.setVisible(true)
@@ -308,12 +306,12 @@ class ScreenTranslateService : Service() {
             }
             val captureMillis = SystemClock.uptimeMillis() - hiddenAt
             if (captured != null) {
-                val (image, frames) = captured
+                val image = captured.image
                 w.captured(
                     image,
                     ScreenFrame(
-                        reference = image.toThumb(),
-                        frames = frames,
+                        reference = captured.reference,
+                        frames = captured.frames,
                         captureMillis = captureMillis,
                         width = image.width,
                         height = image.height,
@@ -326,19 +324,6 @@ class ScreenTranslateService : Service() {
         }
     }
 
-    private suspend fun captureScreen(capturer: ScreenCapturer, since: Long, profile: SceneProfile, requireFresh: Boolean): Pair<Bitmap, Int>? {
-        if (profile.stackFrames <= 1) return capturer.capture(since, requireFresh = requireFresh)?.let { it to 1 }
-        val frames = capturer.captureFrames(since, profile.stackFrames, profile.stackIntervalMs, requireFresh = requireFresh)
-        if (frames.isEmpty()) return null
-        if (frames.size == 1) return frames[0] to 1
-        val stacked = try {
-            FrameStack.median(frames)
-        } finally {
-            frames.forEach { it.recycle() }
-        }
-        return stacked to frames.size
-    }
-
     /**
      * 読む工程を動かし、続けてまとめる・選ぶ・枠を決める工程（[PageLayout.of]）を行う。前提（[ScreenFrame]）は読むだけ。
      * 撮影画像は [Work.takeImage] で受け取り、この工程が終わったら解放する。
@@ -349,49 +334,10 @@ class ScreenTranslateService : Service() {
         // 撮影画像はここで受け取って持ち主になり、読む工程が終わったら（始まる前に取り消されても、取り消されて止まっても）
         // 解放する。文字認識は戻るまで画像を読む（OcrEngine.recognize の約束）ので、終わった後なら安全
         val image = w.takeImage() ?: return
-        val choice = frame.choice
         scope.launch(w.job) {
             overlay?.showStatus("文字を読んでいます…")
-            val t0 = SystemClock.uptimeMillis()
-            var error: String? = null
-            var waitMillis = 0L
-            val showDebug = advancedPreferences.screenDebugOverlay
-            val paddleKoMinConfidence = advancedPreferences.paddleKoMinConfidence
-            var candidates: List<OcrCandidateTrace>? = null
-            var detSize: String? = null
-            val lines = try {
-                // 白縁取り・白抜きの文字にも強い読み方（OutlinedText）は、場面の設定で選ぶ
-                withContext(ComputeWaitObserver { queuedAt, grantedAt -> waitMillis = (grantedAt - queuedAt) / 1_000_000 }) {
-                    if (showDebug) {
-                        val trace = ocr.recognizeWithTrace(
-                            image, choice.ocrLanguage, outlined = choice.outlined,
-                            paddleKoMinConfidence = paddleKoMinConfidence,
-                        )
-                        candidates = trace.candidates
-                        detSize = trace.detSize
-                        trace.lines
-                    } else if (choice.outlined) {
-                        ocr.recognizeOutlined(image, choice.ocrLanguage, paddleKoMinConfidence)
-                    } else {
-                        ocr.recognize(image, choice.ocrLanguage, paddleKoMinConfidence)
-                    }
-                }
-            } catch (e: Exception) {
-                if (e is CancellationException) throw e
-                error = "文字を読めませんでした: ${e.message}"
-                emptyList()
-            }
-            // 枠の色も撮影画像から読むので、解放はその後
-            val page = PageLayout.of(
-                frame,
-                image,
-                lines,
-                SystemClock.uptimeMillis() - t0,
-                waitMillis,
-                error,
-                candidates = candidates,
-                detSize = detSize,
-                drawnRects = if (showDebug) { t -> OverlayStyle.boxRect(this@ScreenTranslateService, t.slot) } else null,
+            val page = pageReader.value.read(
+                frame, image, advancedPreferences.screenDebugOverlay, advancedPreferences.paddleKoMinConfidence,
             )
             w.laidOut(page)
             dispatch(SessionEvent.Recognized(session, page.targets.size))
@@ -428,9 +374,9 @@ class ScreenTranslateService : Service() {
                 // 閉じた後もチャンネルに溜まっていた更新は届くので、閉じたら（訳し終えた・失敗した）読むのをやめる
                 stream.updates.takeWhile { !run.closed }.collect { u ->
                     when (u) {
-                        is SegmentUpdate.Partial -> showTranslation(u.id.toInt(), u.text)
+                        is SegmentUpdate.Partial -> showTranslation(w, u.id.toInt(), u.text)
                         is SegmentUpdate.Final -> {
-                            showTranslation(u.id.toInt(), u.text)
+                            showTranslation(w, u.id.toInt(), u.text)
                             // 最後の確定で状態遷移が Finished を返し、その場で記録する（finished）。それより前にキャッシュのヒット数を渡す
                             run.stats = stream.stats
                             dispatch(SessionEvent.SegmentDone(session))
@@ -444,7 +390,9 @@ class ScreenTranslateService : Service() {
         }
     }
 
-    private fun showTranslation(index: Int, text: String) {
+    private fun showTranslation(w: Work, index: Int, text: String) {
+        if (work !== w) return
+        if (w.firstTextMillis == null && text.isNotBlank()) w.firstTextMillis = SystemClock.uptimeMillis() - w.startedAt
         overlay?.setTranslation(index, text)
         debugOverlay?.setTranslation(index, text)
     }
@@ -473,7 +421,8 @@ class ScreenTranslateService : Service() {
         Logs.i("画面翻訳: 撮影#${w.session}、${page.lines}行・${page.units}単位中${page.targets.size}件（${frame.choice.grouping}）、" +
             "撮影 ${frame.captureMillis}ms（${frame.frames}枚）、文字認識 ${page.ocrMillis}ms（貸出待ち ${page.ocrWaitMillis}ms）、" +
             "翻訳 ${translateMillis}ms（貸出待ち ${stats?.computeWaitMillis ?: 0}ms）、重要度 ${importance()}、画面 ${frame.size}、" +
-            "ステータスバー ${frame.statusBar}px$translated$outcome",
+            "ステータスバー ${frame.statusBar}px$translated$outcome、" +
+            "撮影開始から最初の訳 ${w.firstTextMillis?.let { "${it}ms" } ?: "なし"}・完了 ${SystemClock.uptimeMillis() - w.startedAt}ms",
         )
     }
 
@@ -518,12 +467,12 @@ class ScreenTranslateService : Service() {
             // 枠を隠した後の画面を撮る。枚数と間隔は場面の設定（動く画面は3枚の中央値で背景の動きを消す）
             var after = hiddenAt + 16
             val deadline = SystemClock.uptimeMillis() + PEEK_TIMEOUT_MS
-            while (thumbs.size < frames && SystemClock.uptimeMillis() < deadline) {
-                capturer.latestThumb(after)?.let { (t, at) ->
-                    thumbs += t
-                    after = at + interval
-                }
-                delay(16)
+            while (thumbs.size < frames) {
+                val remaining = deadline - SystemClock.uptimeMillis()
+                if (remaining <= 0) break
+                val (t, at) = capturer.latestThumb(after, remaining) ?: break
+                thumbs += t
+                after = at + interval
             }
         } finally {
             if (work === w) hiding = false
@@ -728,8 +677,8 @@ class ScreenTranslateService : Service() {
         menu?.dismiss()
         capturer?.release()
         projection?.stop()
-        // 撮影を始められなかったときは認識器を作っていないので、閉じない（lazy を初めて触ると作ってしまう）
-        if (projection != null) ocr.close()
+        // 未使用なら作らない。実行中の読み取りを待って解放するのは認識器側の責務。
+        if (pageReader.isInitialized()) pageReader.value.close()
         projection = null
         _running.value = false
         super.onDestroy()

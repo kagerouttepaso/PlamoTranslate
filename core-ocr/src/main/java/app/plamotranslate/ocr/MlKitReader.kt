@@ -24,9 +24,6 @@ internal class MlKitReader(
     private val recognizer: TextRecognizer,
     private val keepGlyphs: Boolean = false,
 ) : LineReader {
-    override val sources = setOf(source)
-    override val heavy = false
-
     override suspend fun read(bitmap: Bitmap, wanted: Set<Source>, language: OcrLanguage, trace: Boolean): LineReading {
         if (source !in wanted) return LineReading(emptyMap())
         val text = withContext(NonCancellable) { recognizer.process(InputImage.fromBitmap(bitmap, 0)).await() }
@@ -48,8 +45,11 @@ internal class MlKitReader(
     }
 }
 
+// 結果を渡すだけのために UI スレッドの空きを待たない。
+private val direct = java.util.concurrent.Executor { it.run() }
+
 private suspend fun <T> Task<T>.await(): T = suspendCancellableCoroutine { cont ->
-    addOnSuccessListener { cont.resume(it) }
-    addOnFailureListener { cont.resumeWithException(it) }
-    addOnCanceledListener { cont.cancel() }
+    addOnSuccessListener(direct) { cont.resume(it) }
+    addOnFailureListener(direct) { cont.resumeWithException(it) }
+    addOnCanceledListener(direct) { cont.cancel() }
 }

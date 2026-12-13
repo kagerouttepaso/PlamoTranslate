@@ -12,11 +12,19 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.SystemClock
 import android.view.WindowManager
+import app.plamotranslate.pipeline.screen.SceneProfile
 import app.plamotranslate.pipeline.screen.ScreenChange
 import app.plamotranslate.pipeline.screen.Thumb
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlin.coroutines.resume
+import kotlinx.coroutines.withTimeoutOrNull
+import java.nio.ByteBuffer
+import kotlin.coroutines.resumeWithException
+
+/** 画面と、同じ画素から得た判定用の基準。撮り直したコマを混ぜない。 */
+internal class CapturedScreen(val image: Bitmap, val reference: Thumb, val frames: Int)
 
 /**
  * MediaProjectionの画面を常にImageReaderで受け、最新の1枚だけを持っておく（docs/設計/画面翻訳.md）。
@@ -36,7 +44,8 @@ class ScreenCapturer(context: Context, projection: MediaProjection) {
     // 作るときを除き、handler のスレッドだけが触る
     private var reader: ImageReader
     private var latest: Image? = null
-    private var latestAt = 0L
+    // 画像には触れず、到着した時刻だけを待ち手に知らせる。
+    private val latestAt = MutableStateFlow(0L)
 
     init {
         val bounds = windowManager.maximumWindowMetrics.bounds
@@ -55,7 +64,7 @@ class ScreenCapturer(context: Context, projection: MediaProjection) {
                 val image = r.acquireLatestImage() ?: return@setOnImageAvailableListener
                 latest?.close()
                 latest = image
-                latestAt = SystemClock.uptimeMillis()
+                latestAt.value = SystemClock.uptimeMillis()
             }, handler)
         }
 
@@ -64,69 +73,61 @@ class ScreenCapturer(context: Context, projection: MediaProjection) {
      * 画面が止まっていて新しい1枚が来ない場合は、待ち時間の上限で手元の最新を使う。[requireFresh] が true なら待ち切っても古い画像を使わない。
      * 画面を回した後は、大きさを合わせてから届いた1枚を待つ。
      */
-    suspend fun capture(since: Long, timeoutMillis: Long = 500, requireFresh: Boolean = false): Bitmap? {
+    internal suspend fun capture(since: Long, profile: SceneProfile, requireFresh: Boolean): CapturedScreen? {
         val resizedAt = matchScreenSize()
         val after = maxOf(since, resizedAt ?: 0L)
-        val deadline = SystemClock.uptimeMillis() + if (resizedAt != null) maxOf(timeoutMillis, RESIZE_TIMEOUT_MS) else timeoutMillis
-        while (true) {
-            val expired = SystemClock.uptimeMillis() >= deadline
-            val bitmap = onHandler {
-                val image = latest ?: return@onHandler null
-                if (latestAt > after || (expired && !requireFresh)) image.toBitmap() else null
+        awaitArrival(after, if (resizedAt != null) RESIZE_TIMEOUT_MS else CAPTURE_TIMEOUT_MS)
+        val first = readFrame(after, allowOlder = !requireFresh, withReference = true) ?: return null
+        val frames = mutableListOf(first.image)
+        try {
+            var takenAt = first.at
+            while (frames.size < profile.stackFrames) {
+                delay(profile.stackIntervalMs)
+                // 間隔の間に1枚も届かなければ、同じ画面を重ねずに打ち切る。
+                val next = readFrame(takenAt, allowOlder = false, withReference = false) ?: break
+                if (next.image.width != first.image.width || next.image.height != first.image.height) {
+                    next.image.recycle()
+                    break
+                }
+                takenAt = next.at
+                frames += next.image
             }
-            if (bitmap != null) return bitmap
-            if (expired) return null
-            delay(16)
+            if (frames.size == 1) return CapturedScreen(frames.removeAt(0), checkNotNull(first.reference), 1)
+            return FrameStack.median(frames)
+        } finally {
+            frames.forEach { it.recycle() }
         }
     }
 
-    /**
-     * [since] より後の画面を1枚撮り、続けて [intervalMillis] ごとに新しく届いた画面を撮って、最大 [count] 枚を返す
-     * （動く画面のモード。[FrameStack]）。間隔の間に新しい画面が届かなければ、画面が止まっているので、そこで打ち切る
-     * （止まった画面を何枚撮っても同じで、待つだけ遅くなる）。撮れなければ空。
-     */
-    suspend fun captureFrames(since: Long, count: Int, intervalMillis: Long, requireFresh: Boolean = false): List<Bitmap> {
-        val first = capture(since, requireFresh = requireFresh) ?: return emptyList()
-        val frames = mutableListOf(first)
-        var takenAt = onHandler { latestAt }
-        while (frames.size < count) {
-            delay(intervalMillis)
-            val next = onHandler {
-                val image = latest
-                if (image == null || latestAt <= takenAt) return@onHandler null
-                takenAt = latestAt
-                image.toBitmap()
-            } ?: break
-            // 撮っている間に画面を回したら、大きさの違うコマは重ねられないので、そこまでにする
-            if (next.width != first.width || next.height != first.height) {
-                next.recycle()
-                break
-            }
-            frames += next
+    private class Frame(val image: Bitmap, val at: Long, val reference: Thumb?)
+
+    /** 1枚目の基準と時刻も同じ受け取りの中で読む。待ち手が取り消されていればコピーを解放する。 */
+    private suspend fun readFrame(after: Long, allowOlder: Boolean, withReference: Boolean): Frame? =
+        onHandler<Frame?>(discard = { it?.image?.recycle() }) {
+            val image = latest ?: return@onHandler null
+            val at = latestAt.value
+            if (!allowOlder && at <= after) return@onHandler null
+            val reference = if (withReference) image.thumb() else null
+            Frame(image.toBitmap(), at, reference)
         }
-        return frames
+
+    private suspend fun awaitArrival(after: Long, timeoutMillis: Long) {
+        if (latestAt.value <= after) withTimeoutOrNull(timeoutMillis) { latestAt.first { it > after } }
     }
 
-    /**
-     * [after]（uptimeMillis）より後に新しい画面が届いていれば、それをグリッドに縮めて（[ScreenChange]）届いた時刻と返す。
-     * 届いていなければ null（画面は変わっていない）。画像には変えずに受け取った画面から直接読むので軽い（自動で訳すときの監視）。
-     */
-    internal suspend fun latestThumb(after: Long): Pair<Thumb, Long>? = onHandler {
-        val image = latest ?: return@onHandler null
-        if (latestAt <= after) return@onHandler null
-        val plane = image.planes[0]
-        val buffer = plane.buffer
-        val rowStride = plane.rowStride
-        val pixelStride = plane.pixelStride
-        // RGBA_8888 の並び（赤・緑・青・アルファ）
-        val thumb = ScreenChange.thumb(image.width, image.height) { x, y ->
-            val i = y * rowStride + x * pixelStride
-            val r = buffer.get(i).toInt() and 0xFF
-            val g = buffer.get(i + 1).toInt() and 0xFF
-            val b = buffer.get(i + 2).toInt() and 0xFF
-            (r * 3 + g * 6 + b) / 10
+    /** 監視なら新しい1枚があるときだけ、のぞきなら次の1枚が届くまで指定時間だけ待って読む。 */
+    internal suspend fun latestThumb(after: Long, timeoutMillis: Long = 0): Pair<Thumb, Long>? {
+        if (timeoutMillis > 0) awaitArrival(after, timeoutMillis)
+        if (latestAt.value <= after) return null
+        return onHandler {
+            val image = latest ?: return@onHandler null
+            image.thumb() to latestAt.value
         }
-        thumb to latestAt
+    }
+
+    private fun Image.thumb(): Thumb {
+        val plane = planes[0]
+        return rgbaThumb(width, height, plane.buffer, plane.rowStride, plane.pixelStride)
     }
 
     /**
@@ -146,6 +147,7 @@ class ScreenCapturer(context: Context, projection: MediaProjection) {
             display.surface = reader.surface
             latest?.close()
             latest = null
+            latestAt.value = 0L
             old.close()
             SystemClock.uptimeMillis()
         }
@@ -153,6 +155,7 @@ class ScreenCapturer(context: Context, projection: MediaProjection) {
 
     fun release() {
         handler.post {
+            reader.setOnImageAvailableListener(null, null)
             display.release()
             latest?.close()
             latest = null
@@ -161,11 +164,21 @@ class ScreenCapturer(context: Context, projection: MediaProjection) {
         }
     }
 
-    private suspend fun <T> onHandler(block: () -> T): T = suspendCancellableCoroutine { cont ->
-        handler.post { cont.resume(block()) }
-    }
+    private suspend fun <T> onHandler(discard: (T) -> Unit = {}, block: () -> T): T =
+        suspendCancellableCoroutine { cont ->
+            val accepted = handler.post {
+                if (!cont.isActive) return@post
+                val value = try { block() } catch (error: Throwable) {
+                    cont.resumeWithException(error)
+                    return@post
+                }
+                cont.resume(value) { _, result, _ -> discard(result) }
+            }
+            if (!accepted) cont.cancel()
+        }
 
     private companion object {
+        const val CAPTURE_TIMEOUT_MS = 500L
         /** 大きさを変えた後、新しい大きさの最初の1枚を待つ上限。 */
         const val RESIZE_TIMEOUT_MS = 1500L
     }
@@ -180,5 +193,12 @@ class ScreenCapturer(context: Context, projection: MediaProjection) {
     }
 }
 
-/** 撮った画像を、画面の変化の計算に使うグリッド（中核の [Thumb]）に縮める。 */
-internal fun Bitmap.toThumb(): Thumb = ScreenChange.thumb(width, height) { x, y -> ScreenChange.luminanceOf(getPixel(x, y)) }
+/** ImageReader の RGBA を直接読む。Bitmap への変換や1画素ずつの JNI 呼び出しは要らない。 */
+internal fun rgbaThumb(width: Int, height: Int, buffer: ByteBuffer, rowStride: Int, pixelStride: Int): Thumb =
+    ScreenChange.thumb(width, height) { x, y ->
+        val i = y * rowStride + x * pixelStride
+        val r = buffer.get(i).toInt() and 0xFF
+        val g = buffer.get(i + 1).toInt() and 0xFF
+        val b = buffer.get(i + 2).toInt() and 0xFF
+        (r * 3 + g * 6 + b) / 10
+    }

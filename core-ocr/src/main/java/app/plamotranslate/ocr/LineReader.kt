@@ -7,12 +7,6 @@ import android.graphics.Bitmap
  * どの行を採るかは決めない（[ChoicePolicy]）。
  */
 internal interface LineReader : AutoCloseable {
-    /** 重い認識器か（1枚に1秒近くかかる）。白縁の読み比べの2回目には使わない。 */
-    val heavy: Boolean
-
-    /** この認識器が返せる行の認識器の名前。PP-OCR は1回の検出から複数の認識器の行を返す。 */
-    val sources: Set<Source>
-
     /** [wanted] のうち自分が返せる認識器の行を読む。[trace] はデバッグ表示用の途中経過を含める指定。 */
     suspend fun read(bitmap: Bitmap, wanted: Set<Source>, language: OcrLanguage, trace: Boolean): LineReading
 }

@@ -45,9 +45,11 @@ class LineTracker<L> {
         val free = tracks.toMutableList()
         val updated = mutableListOf<Track<L>>()
         for (r in readings) {
-            val k = key(r.text)
             val match = free.maxByOrNull { iou(it.box, r.box) }?.takeIf { iou(it.box, r.box) >= MATCH_IOU }
-                ?: free.firstOrNull { similar(key(it.consensus()), k) && near(it.box, r.box) }
+                ?: if (free.isEmpty()) null else {
+                    val k = key(r.text)
+                    free.firstOrNull { near(it.box, r.box) && similar(it.consensusKey(), k) }
+                }
             val track = match?.also { free.remove(it) } ?: Track<L>(nextId++).also { tracks += it }
             track.add(r)
             updated += track
@@ -82,10 +84,14 @@ class LineTracker<L> {
         var missed = 0
         var count = 0
             private set
-        private val readings = ArrayDeque<String>()
-        private val sharpness = ArrayDeque<Double?>()
-        private val heights = ArrayDeque<Int>()
+        /** 同じコマの文字と、それに対する票の重みを決める観測値を一緒に保つ。 */
+        private class Sample(val text: String, val height: Int, val sharpness: Double?) {
+            val key = key(text)
+        }
+
+        private val readings = ArrayDeque<Sample>(READINGS)
         private var cached: String? = null
+        private var cachedKey: TextSimilarity.Key? = null
         private var weighted: List<Double>? = null
 
         fun add(r: Reading<L>) {
@@ -94,15 +100,10 @@ class LineTracker<L> {
             visible = true
             missed = 0
             count++
-            readings.addLast(r.text)
-            sharpness.addLast(r.sharpness)
-            heights.addLast(r.box.height)
-            if (readings.size > READINGS) {
-                readings.removeFirst()
-                sharpness.removeFirst()
-                heights.removeFirst()
-            }
+            if (readings.size == READINGS) readings.removeFirst()
+            readings.addLast(Sample(r.text, r.box.height.coerceAtLeast(1), r.sharpness))
             cached = null
+            cachedKey = null
             weighted = null
             fused = null
             agreed = null
@@ -118,13 +119,14 @@ class LineTracker<L> {
          * 少ないときも、鋭いコマを基準にする。鋭さの絶対の大きさは書体や文字の詰まり方で行ごとに違い、写る大きさでも少し変わるので、
          * 同じ行の、同じくらいの大きさに写ったコマどうしでだけ比べる。鋭さを測れなかった読み取りは null。
          */
-        fun ratios(): List<Double?> = sharpness.mapIndexed { i, s ->
-            if (s == null) return@mapIndexed null
-            val h = heights[i].coerceAtLeast(1)
-            val best = sharpness.withIndex().filter { (j, o) ->
-                val hj = heights[j].coerceAtLeast(1)
-                o != null && maxOf(h, hj) <= minOf(h, hj) * HEIGHT_RANGE
-            }.maxOf { it.value!! }
+        fun ratios(): List<Double?> = readings.map { sample ->
+            val s = sample.sharpness ?: return@map null
+            val h = sample.height
+            var best = s
+            for (other in readings) {
+                val value = other.sharpness ?: continue
+                if (maxOf(h, other.height) <= minOf(h, other.height) * HEIGHT_RANGE) best = maxOf(best, value)
+            }
             if (best <= 0.0) null else s / best
         }
 
@@ -152,19 +154,20 @@ class LineTracker<L> {
             val drop = if (readings.size >= FUSE_FROM && readings.size % 2 == 0) all.indices.minBy { all[it] } else -1
             val list = readings.filterIndexed { i, _ -> i != drop }
             val w = all.filterIndexed { i, _ -> i != drop }
-            val keys = list.map(::key)
             val best = list.indices.maxByOrNull { i ->
-                w[i] * keys.indices.sumOf { j -> if (i == j) 0.0 else w[j] * dice(keys[i], keys[j]) } + i * 1e-6
+                w[i] * list.indices.sumOf { j -> if (i == j) 0.0 else w[j] * dice(list[i].key, list[j].key) } + i * 1e-6
             } ?: 0
             fusedWeight = w.sum()
-            if (list.size >= FUSE_FROM) ReadingFusion.fuse(list, best, w).also { fused = it }.text else list[best]
+            if (list.size >= FUSE_FROM) ReadingFusion.fuse(list.map { it.text }, best, w).also { fused = it }.text else list[best].text
         }.also { cached = it }
+
+        internal fun consensusKey(): TextSimilarity.Key = cachedKey ?: key(consensus()).also { cachedKey = it }
 
         /** 多数決で採った原文と、ほぼ同じ読み取りの数（自分を含む。読み取りの重みの合計）。 */
         fun agreement(): Double = agreed ?: run {
-            val c = key(consensus())
+            val c = consensusKey()
             val w = weights()
-            readings.withIndex().sumOf { (i, r) -> if (similar(key(r), c)) w[i] else 0.0 }
+            readings.indices.sumOf { i -> if (similar(readings[i].key, c)) w[i] else 0.0 }
         }.also { agreed = it }
 
         /**

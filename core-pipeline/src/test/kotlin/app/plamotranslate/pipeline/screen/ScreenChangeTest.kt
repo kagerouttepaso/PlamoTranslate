@@ -1,5 +1,6 @@
 package app.plamotranslate.pipeline.screen
 
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -37,6 +38,44 @@ class ScreenChangeTest {
             thumb(intArrayOf(200, 90)), thumb(intArrayOf(200, 20)),
         )
         assertEquals(listOf(200, 20), ScreenChange.median(thumbs).values.toList())
+    }
+
+    @Test
+    fun 重なる枠や画面端でもセルごとに広げた外周と一致する() {
+        val t = Thumb(211, 317, 23, 35, IntArray(23 * 35))
+        val boxes = listOf(Box(-3, 2, 11, 100), Box(21, 48, 90, 140), Box(76, 54, 209, 331))
+        val inside = ScreenChange.mask(t, boxes)
+        for (margin in 0..3) {
+            val expected = BooleanArray(inside.size)
+            for (i in inside.indices) {
+                if (!inside[i]) continue
+                for (dy in -margin..margin) for (dx in -margin..margin) {
+                    val x = i % t.cols + dx
+                    val y = i / t.cols + dy
+                    if (x in 0 until t.cols && y in 0 until t.rows && !inside[y * t.cols + x]) {
+                        expected[y * t.cols + x] = true
+                    }
+                }
+            }
+            assertArrayEquals(expected, ScreenChange.ring(t, boxes, margin))
+        }
+    }
+
+    @Test
+    fun 縦横が割り切れない画面でも各セル内の九点の位置と平均値を保つ() {
+        for ((width, height) in listOf(1280 to 2772, 2772 to 1280, 30 to 41)) {
+            fun value(x: Int, y: Int) = (x * 29 + y * 131) and 255
+            val t = ScreenChange.thumb(width, height, ::value)
+            for (r in 0 until t.rows) for (c in 0 until t.cols) {
+                var sum = 0
+                for (sy in 0..2) for (sx in 0..2) {
+                    val x = ((c + (sx + 0.5f) / 3) * width / t.cols).toInt().coerceIn(0, width - 1)
+                    val y = ((r + (sy + 0.5f) / 3) * height / t.rows).toInt().coerceIn(0, height - 1)
+                    sum += value(x, y)
+                }
+                assertEquals(sum / 9, t.values[r * t.cols + c])
+            }
+        }
     }
 
     @Test

@@ -2,7 +2,7 @@ package app.plamotranslate.pipeline.camera
 
 import app.plamotranslate.llm.Language
 import app.plamotranslate.llm.sameAs
-import app.plamotranslate.pipeline.camera.TextSimilarity.key
+import app.plamotranslate.pipeline.camera.TextSimilarity.Key
 import app.plamotranslate.pipeline.camera.TextSimilarity.similar
 import app.plamotranslate.pipeline.layout.Grouping
 import app.plamotranslate.pipeline.layout.TextLayout
@@ -27,6 +27,7 @@ class CameraParagraph<L>(val objectId: Long, val lines: List<LineTracker.Track<L
 
     /** すべての行の読み取りがそろったか（[LineTracker.Track.settled]）。 */
     val settled: Boolean = lines.all { it.settled() }
+    internal val candidate = TranslationPlan.Candidate(objectId, text, box, settled)
 }
 
 /** 描く1つの段落。[translation] が null ならまだ訳が無い。 */
@@ -81,7 +82,11 @@ class CameraSession<L>(
          * [rotation] は読んだときの端末の傾き。前のコマと違えば座標の向きも変わるので、追っていた行を捨てる（一時停止中のコマは
          * 捨てるので、止めた枠は残る）。
          */
-        data class Read<L>(val readings: List<Reading<L>>, val screen: Box?, val still: Boolean = false, val rotation: Int = 0) : Event<L>
+        data class Read<L>(
+            val readings: List<Reading<L>>, val screen: Box?, val still: Boolean = false, val rotation: Int = 0,
+            /** 非同期で読むときは、開始時の [CameraSession.readEpoch] を渡す。 */
+            val epoch: Long? = null,
+        ) : Event<L>
         data object Paused : Event<Nothing>
         data object Resumed : Event<Nothing>
 
@@ -134,6 +139,10 @@ class CameraSession<L>(
     var paused = false
         private set
 
+    /** 読み取り中に一時停止・再開・言語変更を挟んだら、前の設定や止めたコマの結果を持ち越さない。 */
+    var readEpoch = 0L
+        private set
+
     /** 確定した訳と、それを訳したモデルの品質。 */
     private class Done(val text: String, val quality: Int)
 
@@ -143,9 +152,12 @@ class CameraSession<L>(
      * 扱う（docs/設計/翻訳コア.md「キャッシュ」）：出すのは品質によらず残っている訳で、今のモデルより品質の低い訳は頼み直し、
      * 同じか高い品質の訳が届いたら書き換える。
      */
-    private val translated = object : LinkedHashMap<String, Done>(256, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Done>?) = size > TRANSLATED_LIMIT
+    private val translated = object : LinkedHashMap<Key, Done>(256, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Key, Done>?) = size > TRANSLATED_LIMIT
     }
+
+    /** 同じコマで途中訳だけが変わる間、確定訳が見つからなかった原文を再び履歴全体と比較しない。 */
+    private val noTranslation = HashSet<Key>()
 
     /** 今のモデルの品質と、エンジンの世代（[Event.EngineReady]。まだ無ければ null）。 */
     private var quality = 0
@@ -155,14 +167,14 @@ class CameraSession<L>(
     private val lastTranslation = HashMap<Long, String>()
 
     /** ストリームに渡して、まだ確定していない文：文の番号 → 依頼。数は [intake] までにとどめる。 */
-    private class Request(val objectId: Long, val key: String)
+    private class Request(val objectId: Long, val key: Key)
     private val inFlight = LinkedHashMap<Long, Request>()
 
     /** 訳している途中の訳（原文のキー → 途中の訳）。 */
-    private val partial = HashMap<String, String>()
+    private val partial = HashMap<Key, String>()
 
     /** 失敗した回数（原文のキー → 回数）。読み揺れした同じ文は同じ数に数える。 */
-    private val failures = HashMap<String, Int>()
+    private val failures = HashMap<Key, Int>()
     private var nextSegmentId = 1L
 
     /** 前に読んだコマの端末の傾き。 */
@@ -170,10 +182,10 @@ class CameraSession<L>(
 
     fun handle(event: Event<L>): List<Effect> {
         val effects = mutableListOf<Effect>()
-        var skip: String? = null
+        var skip: Key? = null
         when (event) {
             is Event.Read -> {
-                if (paused && !event.still) return emptyList()
+                if (paused != event.still || event.epoch != null && event.epoch != readEpoch) return emptyList()
                 if (!event.still) {
                     effects += Effect.ShowFrame
                     if (event.rotation != rotation) {
@@ -193,12 +205,14 @@ class CameraSession<L>(
             Event.Paused -> {
                 if (paused) return emptyList()
                 paused = true
+                readEpoch++
                 awaitingComplete = true
                 regroup()
             }
             Event.Resumed -> {
                 if (!paused) return emptyList()
                 paused = false
+                readEpoch++
                 awaitingComplete = false
                 regroup()
             }
@@ -208,9 +222,10 @@ class CameraSession<L>(
                 val before = settings
                 settings = next
                 if (before != next) {
-                    // 原文の言語が変わると読み方（認識器）が変わるので、前の読み取りで多数決しない
-                    val sourceChanged = before != null && before.source != next.source
-                    if (sourceChanged) {
+                    // 原文の言語で認識器が、訳先で訳す行が変わる。前の言語の行を読み落としとして残さない。
+                    val languagesChanged = before != null && (before.source != next.source || before.target != next.target)
+                    if (languagesChanged) {
+                        readEpoch++
                         tracker.clear()
                         grouping.clear()
                     }
@@ -219,7 +234,7 @@ class CameraSession<L>(
                     forgetTranslations()
                     regroup()
                     reopen(effects)
-                    if (sourceChanged && paused) effects += Effect.ReadStill
+                    if (paused && languagesChanged) effects += Effect.ReadStill
                 }
             }
             is Event.EngineReady -> {
@@ -291,22 +306,21 @@ class CameraSession<L>(
      * 枠が埋まらないままにしないため（2026-11-13、作者の指摘「読み揺れが収まらない段落の訳が、いつまでも出ない」）。
      * 同じ段落は一度に1件しか渡さないので、読み揺れのたびに頼み直しはしない。見えていない段落は渡さない。
      */
-    private fun dispatch(skip: String?): List<Effect> {
+    private fun dispatch(skip: Key?): List<Effect> {
         if (!streamReady) return emptyList()
         val free = intake - inFlight.size
         if (free <= 0) return emptyList()
         val candidates = paragraphs.filter { onScreen(it.box) }
-            .map { TranslationPlan.Candidate(it.objectId, it.text, it.box, it.settled) }
+            .map { it.candidate }
         val chosen = TranslationPlan.choose(candidates, screen, free) { c ->
-            val k = key(c.text)
-            k != skip && needsTranslation(c.id, k)
+            c.key != skip && needsTranslation(c.id, c.key)
         }
         if (chosen.isEmpty()) return emptyList()
         val segments = chosen.map { c ->
             val id = nextSegmentId++
             submitted++
             if (c.id in lastTranslation) resubmitted++
-            inFlight[id] = Request(c.id, key(c.text))
+            inFlight[id] = Request(c.id, c.key)
             Segment(id, c.text)
         }
         return listOf(Effect.Submit(segments))
@@ -316,7 +330,7 @@ class CameraSession<L>(
      * まだ訳を頼むべきか。同じ段落（番号）を渡していれば、原文が変わっていても待つ（読み揺れのたびに頼み直さない）。
      * 今の原文の訳が無く、ほぼ同じ文をほかの段落で渡してもおらず、失敗し続けてもいないときに頼む。
      */
-    private fun needsTranslation(objectId: Long, k: String): Boolean =
+    private fun needsTranslation(objectId: Long, k: Key): Boolean =
         inFlight.values.none { it.objectId == objectId || similar(it.key, k) } &&
             (doneOf(k)?.quality ?: Int.MIN_VALUE) < quality && partialOf(k) == null &&
             (failures.entries.firstOrNull { similar(it.key, k) }?.value ?: 0) < MAX_FAILURES
@@ -325,7 +339,7 @@ class CameraSession<L>(
      * 段落に出す訳：今の原文の訳（途中を含む）、無ければ同じ段落の渡している依頼の途中の訳、無ければ同じ段落で最後に確定した訳。
      * 原文が読み揺れで変わっても、訳している途中の訳を消さない。
      */
-    private fun shownTranslation(p: CameraParagraph<L>): String? = translationOf(key(p.text))
+    private fun shownTranslation(p: CameraParagraph<L>): String? = translationOf(p.candidate.key)
         ?: inFlight.values.firstOrNull { it.objectId == p.objectId }?.let { r -> partial[r.key]?.takeIf { it.isNotBlank() } }
         ?: lastTranslation[p.objectId]
 
@@ -333,19 +347,29 @@ class CameraSession<L>(
      * 出す訳を探す。読み取りはコマごとに1〜2文字揺れるので、ほぼ同じ文（[similar]）の訳も使う。確定した訳は品質によらず出し
      * （品質の低い訳は頼み直している間も出し続ける）、無ければ途中の訳を出す。
      */
-    private fun translationOf(k: String): String? = doneOf(k)?.text ?: partialOf(k)
+    private fun translationOf(k: Key): String? = doneOf(k)?.text ?: partialOf(k)
 
     /** 確定した訳（ほぼ同じ文のものも）。 */
-    private fun doneOf(k: String): Done? = translated[k] ?: translated.entries.firstOrNull { similar(it.key, k) }?.value
+    private fun doneOf(k: Key): Done? {
+        if (k in noTranslation) return null
+        translated[k]?.let { return it }
+        translated.entries.firstOrNull { similar(it.key, k) }?.let { return it.value }
+        noTranslation.add(k)
+        return null
+    }
 
     /** 訳している途中の訳（ほぼ同じ文のものも）。 */
-    private fun partialOf(k: String): String? = partial[k]?.takeIf { it.isNotBlank() }
+    private fun partialOf(k: Key): String? = partial[k]?.takeIf { it.isNotBlank() }
         ?: partial.entries.firstOrNull { it.value.isNotBlank() && similar(it.key, k) }?.value
 
     /** 確定した訳を今のモデルの品質で覚える。同じキーにより品質の高い訳があれば書き換えない（翻訳の契約のキャッシュと同じ）。 */
-    private fun remember(k: String, text: String) {
+    private fun remember(k: Key, text: String) {
         val old = translated[k]
-        if (old == null || old.quality <= quality) translated[k] = Done(text, quality)
+        if (old == null || old.quality <= quality) {
+            translated[k] = Done(text, quality)
+            // 似た原文にもこの訳を使えるため、同じキー以外の検索結果も捨てる。
+            noTranslation.clear()
+        }
     }
 
     /**
@@ -354,6 +378,7 @@ class CameraSession<L>(
      * 前の段落と行の番号が重なれば、いちばん多く重なる前の段落の番号を受け継ぐ。今の段落にも渡し中の文にも無い番号の訳は捨てる。
      */
     private fun regroup(observe: Boolean = false) {
+        noTranslation.clear()
         val rule = if (settings?.table == true) Grouping.MENU else Grouping.TEXT
         // 区切りは、見えている全部の行（読み取りがそろっていない行も）で決め、出す行には後で絞る
         val all = tracker.lines(includeUnsure = true)
@@ -387,6 +412,7 @@ class CameraSession<L>(
     /** 訳し方が変わったので、前の訳と渡し中の文を捨てる。 */
     private fun forgetTranslations() {
         translated.clear()
+        noTranslation.clear()
         lastTranslation.clear()
         partial.clear()
         failures.clear()
