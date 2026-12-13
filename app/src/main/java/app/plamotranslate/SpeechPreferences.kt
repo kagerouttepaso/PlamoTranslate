@@ -16,9 +16,11 @@ enum class SpeechEngine(val label: String, val note: String) {
 class SpeechPreferences(context: Context) {
     private val prefs = context.getSharedPreferences("speech", Context.MODE_PRIVATE)
 
+    internal val savedEngine: SpeechEngine?
+        get() = prefs.getString("engine", null)?.let { name -> SpeechEngine.entries.firstOrNull { it.name == name } }
+
     var engine: SpeechEngine
-        get() = prefs.getString("engine", null)?.let { runCatching { SpeechEngine.valueOf(it) }.getOrNull() }
-            ?: SpeechEngine.SUPERTONIC
+        get() = savedEngine ?: SpeechEngine.SUPERTONIC
         set(value) = prefs.edit().putString("engine", value.name).apply()
 
     /** Supertonic 3の声（voice.bin の何番目の声か）。 */

@@ -62,9 +62,11 @@ class RecognitionPreferences internal constructor(private val prefs: SharedPrefe
         check(prefs.edit().putString("asr.trial.$key", choice.encode()).commit()) { "試走結果を保存できませんでした" }
     }
 
-    var model: SpeechModel
+    internal val savedModel: SpeechModel?
         get() = prefs.getString("model", null)?.let { name -> SpeechModel.entries.firstOrNull { it.name == name } }
-            ?: SpeechModel.DEFAULT
+
+    var model: SpeechModel
+        get() = savedModel ?: SpeechModel.DEFAULT
         set(value) = prefs.edit().putString("model", value.name).apply()
 
     // ---- 調整（設定の詳細設定で変える。docs/設計/会話翻訳.md「認識の段と CPU の割り当て」） ----

@@ -38,10 +38,31 @@ import app.plamotranslate.models.ModelBundle
 import app.plamotranslate.models.ModelDownloads
 import app.plamotranslate.models.TranslationModel
 import app.plamotranslate.pipeline.speech.SpeechModel
+import java.io.Serializable
+
+/** Android の初回選択。既存端末の保存値や Windows の対応モデルとは独立させる。 */
+internal data class SetupModels(
+    val translation: TranslationModel,
+    val recognition: SpeechModel,
+    val speech: SpeechEngine,
+) : Serializable {
+    companion object {
+        /** 取得を中止して準備をやり直すときは、前に選んだものを優先する。 */
+        fun initial(translation: TranslationModel, recognition: SpeechModel?, speech: SpeechEngine?) =
+            SetupModels(translation, recognition ?: SpeechModel.COHERE_NANO, speech ?: SpeechEngine.SYSTEM)
+    }
+
+    val bundles get() = listOfNotNull(
+        ModelBundle.BASE,
+        ModelBundle.of(translation),
+        ModelBundle.of(recognition),
+        ModelBundle.SPEECH.takeIf { speech == SpeechEngine.SUPERTONIC },
+    )
+}
 
 /**
  * 初回の準備の画面（2026-11-06、APKを配布するため。2026-11-15、作者の要望で、モデルを選んでまとめて取る形にした）。
- * 翻訳・音声認識・読み上げのモデルを選び（既定は小さい方）、必須の組と合わせて待ち行列に足す。取っている間は、
+ * 翻訳・音声認識・読み上げのモデルを選び、必須の組と合わせて待ち行列に足す。取っている間は、
  * 足した組を上から並べて進み具合を出す。必須の組・翻訳・音声認識がそろい、足した組を取り終えたらトップ画面に移る（[MainActivity]）。
  * 選んだモデルは、それぞれの設定（翻訳モデル・音声認識モデル・読み上げ）に書く。後から設定の画面で替えられる。
  */
@@ -49,17 +70,17 @@ import app.plamotranslate.pipeline.speech.SpeechModel
 @Composable
 fun SetupScreen(items: List<DownloadItem>) {
     val context = LocalContext.current
-    var translation by rememberSaveable { mutableStateOf(TranslationModel.SMALL) }
-    var recognition by rememberSaveable { mutableStateOf(SpeechModel.SENSE_VOICE) }
-    var speech by rememberSaveable { mutableStateOf(SpeechEngine.SYSTEM) }
+    var models by rememberSaveable {
+        mutableStateOf(SetupModels.initial(
+            TranslationPreferences(context).model,
+            RecognitionPreferences(context).savedModel,
+            SpeechPreferences(context).savedEngine,
+        ))
+    }
+    val (translation, recognition, speech) = models
     var askConsent by remember { mutableStateOf(false) }
     val active = items.any { it.status is DownloadStatus.Waiting || it.status is DownloadStatus.Running }
-    val bundles = listOfNotNull(
-        ModelBundle.BASE,
-        ModelBundle.of(translation),
-        ModelBundle.of(recognition),
-        ModelBundle.SPEECH.takeIf { speech == SpeechEngine.SUPERTONIC },
-    )
+    val bundles = models.bundles
 
     fun start() {
         TranslationPreferences(context).model = translation
@@ -94,17 +115,17 @@ fun SetupScreen(items: List<DownloadItem>) {
                     }
                 }
                 ChoiceCard(
-                    ModelBundle.SMALL_TRANSLATION.group, TranslationModel.entries, translation, { translation = it }, { it.label },
+                    ModelBundle.of(translation).group, TranslationModel.entries, translation, { models = models.copy(translation = it) }, { it.label },
                     { "${it.note}・約${ModelBundle.of(it).size / 1_000_000}MB" },
                     scheme.secondaryContainer, scheme.onSecondaryContainer, scheme.secondary,
                 )
                 ChoiceCard(
-                    ModelBundle.SENSE_VOICE.group, SpeechModel.entries, recognition, { recognition = it }, { it.label },
+                    ModelBundle.of(recognition).group, SpeechModel.entries, recognition, { models = models.copy(recognition = it) }, { it.label },
                     { "${it.note}・約${ModelBundle.of(it).size / 1_000_000}MB" },
                     scheme.primaryContainer, scheme.onPrimaryContainer, scheme.primary,
                 )
                 ChoiceCard(
-                    ModelBundle.SPEECH.group, SpeechEngine.entries, speech, { speech = it }, { it.label },
+                    ModelBundle.SPEECH.group, SpeechEngine.entries, speech, { models = models.copy(speech = it) }, { it.label },
                     { if (it == SpeechEngine.SUPERTONIC) "${it.note}・約${ModelBundle.SPEECH.size / 1_000_000}MB" else it.note },
                     scheme.surfaceContainerHigh, scheme.onSurface, scheme.primary,
                 )
