@@ -459,11 +459,18 @@ internal class AudioPresenter(
         )
     }
 
+    private fun speechReservedCpu(current: ConversationSession): Int = if (current.listening) engine?.reservedCpu ?: 0 else 0
+
     private fun translatePartial(current: ConversationSession, effect: Effect.TranslatePartial) {
         val job = translations.launch(start = CoroutineStart.LAZY) {
             var text: String? = null
             try {
-                val result = translate(effect.text, TranslationStream.Options(effect.source, effect.target, maxTokens = 160), effect.cache)
+                val options = TranslationStream.Options(
+                    effect.source, effect.target,
+                    maxTokens = 160,
+                    reservedCpu = speechReservedCpu(current),
+                )
+                val result = translate(effect.text, options, effect.cache)
                 text = (result as? SegmentUpdate.Final)?.text
             } finally {
                 if (current === session && partialJob?.first == effect.requestId) {
@@ -486,7 +493,11 @@ internal class AudioPresenter(
         val turn = effect.turn
         var done = Event.FinalDone(turn.id, "", 0, failure = "翻訳が中断されました。")
         try {
-            val result = translate(turn.original, TranslationStream.Options(turn.direction.source, effect.target), effect.cache) {
+            val options = TranslationStream.Options(
+                turn.direction.source, effect.target,
+                reservedCpu = speechReservedCpu(current),
+            )
+            val result = translate(turn.original, options, effect.cache) {
                 handle(current, Event.FinalProgress(turn.id, it))
             }
             done = when (result) {

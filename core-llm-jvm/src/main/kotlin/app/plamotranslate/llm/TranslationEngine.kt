@@ -113,7 +113,8 @@ class TranslationEngine private constructor(
             checkOpen()
             withContext(dispatcher) {
                 var yielded = false
-                ProcessCompute.borrow(usesGpu, selectedThreads, ComputeWork.Translation) { count, waiting ->
+                val work = ComputeWork.Translation.copy(reservedCpu = source.reservedCpu)
+                ProcessCompute.borrow(usesGpu, selectedThreads, work) { count, waiting ->
                     // 計算資源を借り直したら、別の翻訳の待ちと残りの文を確認してから次の組を始める。
                     if (yielded && (hasWaiters() || !source.hasPending())) return@borrow
                     val turn = TranslationTurn(parallel) { hasWaiters() || waiting() }

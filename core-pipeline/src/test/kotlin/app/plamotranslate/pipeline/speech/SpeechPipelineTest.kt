@@ -46,6 +46,27 @@ class SpeechPipelineTest {
         override fun close() = Unit
     }
 
+    @Test
+    fun 翻訳は書き起こしと言語識別の多い方が使えるだけCPUを残す() {
+        fun reservation(transcription: Int, language: Int?): Int {
+            val recognizer = object : SpeechRecognizer by BrokenRecognizer() {
+                override val cpuThreads = transcription
+            }
+            val identifier = language?.let { count ->
+                object : LanguageIdentifier {
+                    override val identificationThreads = count
+                    override fun scores(samples: FloatArray, candidates: Set<String>?) = emptyMap<String, Float>()
+                    override fun close() = Unit
+                }
+            }
+            return SpeechPipeline(LoudVad(), recognizer, identifier = identifier).use { it.reservedCpu }
+        }
+        assertEquals(4, reservation(4, 3))
+        assertEquals(3, reservation(0, 3))
+        assertEquals(2, reservation(2, null))
+        assertEquals(0, reservation(0, null))
+    }
+
     @Test(timeout = 10000)
     fun 文末の言語判定を待たず古い途中認識を止め確定だけを届ける() = runBlocking {
         val recognizer = PendingPartial()

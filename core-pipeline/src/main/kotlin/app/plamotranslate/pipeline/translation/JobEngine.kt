@@ -23,6 +23,9 @@ interface JobEngine {
  * 出し手の中の状態をほかのスレッドからも触るなら、出し手の側で同期する。
  */
 interface JobSource {
+    /** 同時に進める音声認識などに残す CPU の本数。 */
+    val reservedCpu: Int get() = 0
+
     /** ほかへ譲るとき、まだ渡していない依頼があるか。[next] で先取りせずに調べる。分からなければ再開して確かめる。 */
     fun hasPending(): Boolean = true
 

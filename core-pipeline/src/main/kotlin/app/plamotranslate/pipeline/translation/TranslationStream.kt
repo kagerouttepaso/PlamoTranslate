@@ -42,6 +42,8 @@ class TranslationStream(
         val context: String? = null,
         /** 1回の依頼で生成するトークンの上限。 */
         val maxTokens: Int = DEFAULT_MAX_TOKENS,
+        /** 翻訳と並行して動く処理のために残す CPU の本数。訳のキャッシュには影響しない。 */
+        val reservedCpu: Int = 0,
     ) {
         /** 翻訳のキャッシュの範囲。訳を変える条件だけを入れる（[maxTokens] は入れない）。 */
         val cacheScope: CacheScope get() = CacheScope(source, target, form, context)
@@ -423,6 +425,7 @@ class TranslationStream(
 
     /** エンジンへ依頼を出す口。推論のスレッドから呼ばれる。 */
     private val source = object : JobSource {
+        override val reservedCpu get() = options.reservedCpu
         override fun hasPending() = synchronized(lock) { inbox.isNotEmpty() || queue.isNotEmpty() }
 
         override fun next(): Pair<Int, TranslationRequest>? = synchronized(lock) {

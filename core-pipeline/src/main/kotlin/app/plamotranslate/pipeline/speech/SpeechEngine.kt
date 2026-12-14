@@ -97,6 +97,9 @@ interface SpeechEngine : AutoCloseable {
     /** 認識の混み具合。最新の状態を購読する。 */
     val load: StateFlow<RecognitionLoad>
 
+    /** 翻訳と並行して音声を認識するために必要な CPU の本数。 */
+    val reservedCpu: Int get() = 0
+
     /** 16kHz・モノラル・-1〜1のfloat。 */
     fun accept(samples: FloatArray)
 

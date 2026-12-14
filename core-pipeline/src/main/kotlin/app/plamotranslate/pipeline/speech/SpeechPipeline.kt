@@ -48,6 +48,9 @@ class SpeechPipeline(
     override val events = eventStream.asSharedFlow()
     private val currentLoad = MutableStateFlow(RecognitionLoad())
     override val load = currentLoad.asStateFlow()
+    // 書き起こしと言語識別のどちらも単独で翻訳と並走できるようにする。
+    // 両方の合計を常に空けると、翻訳に1本しか残らない端末がある。
+    override val reservedCpu: Int get() = maxOf(recognizer.cpuThreads, identifier?.identificationThreads ?: 0)
 
     private fun emit(event: SpeechEvent) { check(eventStream.tryEmit(event)) }
 

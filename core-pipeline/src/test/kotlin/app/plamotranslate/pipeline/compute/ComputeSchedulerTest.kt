@@ -197,4 +197,24 @@ class ComputeSchedulerTest {
         testScheduler.runCurrent()
         assertEquals(listOf(topology.budget - 1, topology.budget), counts)
     }
+
+    @Test fun 会話中の翻訳は貸出時のCPU予算に応じて音声認識と並走する() = runTest {
+        val scheduler = ComputeScheduler()
+        val work = ComputeWork.Translation.copy(reservedCpu = 4)
+        val phrase = ComputeWork(ComputePriority.Critical, name = "PHRASE")
+        for ((budget, expected) in listOf(12 to 7, 8 to 4, 6 to 2, 4 to 1, 1 to 1)) {
+            val cpu = CpuTopology((0 until budget).associateWith { null })
+            scheduler.borrow(cpu, false, 7, work) { n, boundary ->
+                assertEquals(expected, n)
+                if (budget > work.reservedCpu) {
+                    scheduler.borrow(cpu, false, 4, phrase) { m, _ ->
+                        assertEquals(4, m)
+                        assertFalse(boundary())
+                    }
+                }
+            }
+        }
+        scheduler.borrow(topology, true, 7, work) { n, _ -> assertEquals(7, n) }
+        scheduler.borrow(topology, false, 7, ComputeWork.Translation) { n, _ -> assertEquals(topology.budget, n) }
+    }
 }

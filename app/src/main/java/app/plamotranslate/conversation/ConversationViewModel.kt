@@ -404,6 +404,9 @@ class ConversationViewModel(private val app: Application, replayModel: SpeechMod
         }
     }
 
+    /** 聞き取り中は、音声認識（書き起こし・言語識別）が同時に動ける CPU 本数を翻訳から空けておく。 */
+    private fun speechReservedCpu(): Int = if (session.listening) asr?.reservedCpu ?: 0 else 0
+
     /** 途中の文字を訳す。終わったら（取り消されても）制御に知らせる。 */
     private suspend fun translatePartial(effect: Effect.TranslatePartial) {
         val (requestId, text, source, target, cache) = effect
@@ -415,7 +418,12 @@ class ConversationViewModel(private val app: Application, replayModel: SpeechMod
             // 確定訳が来たら制御がこのコルーチンを取り消すので、ストリームも閉じて途中訳の生成を止める
             val update = coroutineScope {
                 val stream = Translations.open(
-                    this, app, TranslationStream.Options(source, target, maxTokens = PARTIAL_MAX_TOKENS),
+                    this, app,
+                    TranslationStream.Options(
+                        source, target,
+                        maxTokens = PARTIAL_MAX_TOKENS,
+                        reservedCpu = speechReservedCpu(),
+                    ),
                     cache = cache,
                 )
                 try {
@@ -439,8 +447,14 @@ class ConversationViewModel(private val app: Application, replayModel: SpeechMod
         var done: Event.FinalDone? = null
         try {
             coroutineScope {
-                val stream = Translations.open(this, app, TranslationStream.Options(turn.direction.source, target),
-                    cache = cache)
+                val stream = Translations.open(
+                    this, app,
+                    TranslationStream.Options(
+                        turn.direction.source, target,
+                        reservedCpu = speechReservedCpu(),
+                    ),
+                    cache = cache,
+                )
                 try {
                     val result = stream.translateOne(turn.original) { text -> handle(Event.FinalProgress(turn.id, text)) }
                     done = when (result) {
