@@ -16,8 +16,6 @@
         android:required="false" />
     <!-- モデル取得とGitHub版の更新に使う。翻訳・認識の処理は通信しない -->
     <uses-permission android:name="android.permission.INTERNET" />
-    <!-- 設定の「ダウンロードして更新」：GitHubのリリースから取った新しい版を入れる（AppUpdater） -->
-    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application
         android:name=".App"
@@ -108,9 +106,5 @@
             android:name=".screen.ScreenTranslateService"
             android:exported="false"
             android:foregroundServiceType="mediaProjection" />
-        <!-- 更新のインストールの結果（PackageInstaller） -->
-        <receiver
-            android:name=".update.InstallResultReceiver"
-            android:exported="false" />
     </application>
 </manifest>

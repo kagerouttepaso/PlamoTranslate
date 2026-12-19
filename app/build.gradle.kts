@@ -21,8 +21,6 @@ android {
         applicationId = "app.plamotranslate"
         minSdk = 33  // 性能ヒント（APerformanceHint）がAPI 33から
         targetSdk = 36
-        versionCode = 55
-        versionName = "0.14.7"
         ndk {
             abiFilters += "arm64-v8a"
         }
@@ -40,24 +38,26 @@ android {
             }
         }
     }
-    // 既存の assembleRelease / assembleDebug と端末評価用スクリプトの出力先は維持する。
-    sourceSets {
-        for (type in listOf("debug", "release")) {
-            getByName(type).java.srcDir("src/github/java")
+    // 移行中の配布先を、デバッグ・リリースの区分から独立させる。
+    flavorDimensions += "distribution"
+    productFlavors {
+        create("github") {
+            dimension = "distribution"
+            versionCode = 55
+            versionName = "0.14.7"
+            signingConfig = signingConfigs.findByName("release")
         }
-        getByName("testDebug").java.srcDir("src/testGithub/java")
-        getByName("testRelease").java.srcDir("src/testGithub/java")
+        create("play") {
+            dimension = "distribution"
+            // 56・57は配布済みベータ、58は移行案内用APKに確保する。
+            versionCode = 59
+            versionName = "1.0.0-beta.1"
+            signingConfig = signingConfigs.findByName("upload")
+        }
     }
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.findByName("release")
-        }
-        create("play") {
-            initWith(getByName("release"))
-            matchingFallbacks += "release"
-            // GitHub版の署名鍵にフォールバックさせない。
-            signingConfig = signingConfigs.findByName("upload")
         }
         debug {
             // 配った版が入っている端末に、データとモデルを残したままデバッグ版を上書きするとき（録音のリプレイなど）だけ、
@@ -92,14 +92,13 @@ android {
 }
 
 androidComponents {
-    onVariants(selector().withBuildType("play")) { variant ->
-        // Playが生成する分割APKでも、llama.cppがバックエンドの.soを列挙できるようにする。
+    // 既存のGitHub版を評価用に上書きする指定はPlay版には適用しない。
+    if (project.hasProperty("plamo.debugWithReleaseKey")) {
+        beforeVariants(selector().withName("playDebug")) { it.enable = false }
+    }
+    onVariants(selector().withFlavor("distribution" to "play")) { variant ->
+        // Playが生成する分割APKでもllama.cppのバックエンドを展開する。
         variant.packaging.jniLibs.useLegacyPackagingFromBundle.set(true)
-        variant.outputs.forEach { output ->
-            // 56・57は公開済みベータ、58は移行案内用のGitHub版に確保する。
-            output.versionCode.set(59)
-            output.versionName.set("1.0.0-beta.1")
-        }
     }
 }
 

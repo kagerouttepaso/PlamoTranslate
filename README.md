@@ -44,7 +44,7 @@ git clone --recurse-submodules https://github.com/kagerouttepaso/PlamoTranslate.
 cd PlamoTranslate
 .\tools\get-sherpa-onnx.ps1
 $env:PYTHONUTF8="1"
-.\gradlew.bat :app:assembleDebug
+.\gradlew.bat :app:assembleGithubDebug
 ```
 
 ## 文書

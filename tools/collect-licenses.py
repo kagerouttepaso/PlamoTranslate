@@ -29,7 +29,7 @@ def runtime_dependencies():
     """正式版の実行時の依存（group:name:version）。Gradle が解決した版を使う。"""
     gradlew = os.path.join(ROOT, "gradlew.bat" if os.name == "nt" else "gradlew")
     out = subprocess.run(
-        [gradlew, ":app:dependencies", "--configuration", "releaseRuntimeClasspath", "-q"],
+        [gradlew, ":app:dependencies", "--configuration", "playReleaseRuntimeClasspath", "-q"],
         cwd=ROOT, capture_output=True, text=True, encoding="utf-8", check=True,
     ).stdout
     deps = set()
