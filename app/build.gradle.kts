@@ -6,18 +6,10 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
-/**
- * 配布用（リリース版）の署名鍵。鍵とパスワードはGitに入れず、リポジトリの外の安全な場所に置く
- * （docs/手順/開発環境.md「配布用のAPK」）。各PCの `local.properties` の `plamo.keystore` に
- * `keystore.properties` の場所を書く。`storeFile` は相対パスなら `keystore.properties` のフォルダーから探す。
- * 無ければリリース版は署名しない。
- */
-val releaseKeyFile: File? = rootProject.file("local.properties").takeIf { it.exists() }
-    // パスが日本語を含んでもよいよう、UTF-8で読む（InputStreamで読むとISO-8859-1になり化ける）
-    ?.let { Properties().apply { it.reader(Charsets.UTF_8).use(::load) }.getProperty("plamo.keystore") }
-    ?.let(::File)
-    ?.takeIf { it.exists() }
-val releaseKey = releaseKeyFile?.let { file -> Properties().apply { file.inputStream().use(::load) } }
+// 鍵はリポジトリの外に置く。設定のない配布先のビルドは未署名とする。
+val local = Properties().apply {
+    rootProject.file("local.properties").takeIf { it.exists() }?.reader(Charsets.UTF_8)?.use { load(it) }
+}
 
 android {
     namespace = "app.plamotranslate"
@@ -36,19 +28,36 @@ android {
         }
     }
     signingConfigs {
-        if (releaseKey != null) {
-            create("release") {
-                storeFile = releaseKeyFile!!.resolveSibling(releaseKey.getProperty("storeFile"))
-                storePassword = releaseKey.getProperty("storePassword")
-                keyAlias = releaseKey.getProperty("keyAlias")
-                keyPassword = releaseKey.getProperty("keyPassword")
+        for ((name, property) in mapOf("release" to "plamo.keystore", "upload" to "plamo.uploadKeystore")) {
+            val path = local.getProperty(property)?.takeIf { it.isNotBlank() } ?: continue
+            val file = File(path)
+            val key = Properties().apply { file.inputStream().use { load(it) } }
+            create(name) {
+                storeFile = file.resolveSibling(key.getProperty("storeFile"))
+                storePassword = key.getProperty("storePassword")
+                keyAlias = key.getProperty("keyAlias")
+                keyPassword = key.getProperty("keyPassword")
             }
         }
+    }
+    // 既存の assembleRelease / assembleDebug と端末評価用スクリプトの出力先は維持する。
+    sourceSets {
+        for (type in listOf("debug", "release")) {
+            getByName(type).java.srcDir("src/github/java")
+        }
+        getByName("testDebug").java.srcDir("src/testGithub/java")
+        getByName("testRelease").java.srcDir("src/testGithub/java")
     }
     buildTypes {
         release {
             isMinifyEnabled = false
             signingConfig = signingConfigs.findByName("release")
+        }
+        create("play") {
+            initWith(getByName("release"))
+            matchingFallbacks += "release"
+            // GitHub版の署名鍵にフォールバックさせない。
+            signingConfig = signingConfigs.findByName("upload")
         }
         debug {
             // 配った版が入っている端末に、データとモデルを残したままデバッグ版を上書きするとき（録音のリプレイなど）だけ、
@@ -78,6 +87,18 @@ android {
             // llama.cppのバックエンド（libggml-opencl.so、libggml-cpu-*.so）は、実行時にフォルダーを探して読み込む。
             // APKの中に圧縮せず置く既定の形だとファイルとして見えないので、インストール時に展開させる
             useLegacyPackaging = true
+        }
+    }
+}
+
+androidComponents {
+    onVariants(selector().withBuildType("play")) { variant ->
+        // Playが生成する分割APKでも、llama.cppがバックエンドの.soを列挙できるようにする。
+        variant.packaging.jniLibs.useLegacyPackagingFromBundle.set(true)
+        variant.outputs.forEach { output ->
+            // 56・57は公開済みベータ、58は移行案内用のGitHub版に確保する。
+            output.versionCode.set(59)
+            output.versionName.set("1.0.0-beta.1")
         }
     }
 }

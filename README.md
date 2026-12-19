@@ -1,6 +1,6 @@
 # Mockingword（Android）
 
-端末の中だけで動くAndroidの翻訳アプリです（旧名「PLaMo翻訳」）。翻訳にはPreferred NetworksのPLaMo 3 Translate（GGUF、Q4_K_M）を使い、llama.cppで端末上で推論します。訳す文字・画像・声を端末の外へ送ることはありません。通信するのは、モデルのダウンロード、設定の画面で「更新を確認」を押したとき、文字の認識に使うGoogleのML Kitが利用の指標（画像や文字は含まない）をGoogleへ送るときだけです（[プライバシーポリシー](PRIVACY.md)）。
+端末の中だけで動くAndroidの翻訳アプリです（旧名「PLaMo翻訳」）。翻訳にはPreferred NetworksのPLaMo 3 Translate（GGUF、Q4_K_M）を使い、llama.cppで端末上で推論します。訳す文字・画像・声を端末の外へ送ることはありません。通信するのは、モデルのダウンロード、GitHub版で更新を確認・取得するとき、文字の認識に使うGoogleのML Kitが利用の指標（画像や文字は含まない）をGoogleへ送るときだけです（[プライバシーポリシー](PRIVACY.md)）。
 
 | 機能 | 内容 |
 | --- | --- |
@@ -14,22 +14,25 @@
 
 個人の趣味で作っている非公式のアプリです。Preferred Networksとは関係ありません。PLaMo™はPreferred Networksの商標です。動作を確かめた端末は限られており、無保証です。
 
-## インストール
+## インストールと更新
+
+Google Play版は準備中です。Play版はGoogle Playで更新します。GitHub版をお使いの方は、設定とモデルを残すため、移行案内が出るまでアンインストールしないでください。
+
+### GitHub版
 
 1. [Releases](https://github.com/kagerouttepaso/PlamoTranslate/releases) から `PlamoTranslate-<版>.apk` を端末にダウンロードする。
 2. ファイルを開き、「提供元不明のアプリのインストール」を、開いたアプリに許可する。
-3. アプリを開き、「モデルの準備」で「ダウンロード」を押す。最初は翻訳に PLaMo 0.8B、音声認識に Cohere Transcribe 2 Nano、読み上げに「端末の読み上げ」が選ばれています。初期選択でのダウンロードは合計約1.2GBです。Wi-Fi での取得をおすすめします。
+3. アプリを開き、「モデルの準備」で翻訳モデルの利用条件を確認して「同意してダウンロード」を押す。初期設定は PLaMo 0.8B、Cohere Transcribe 2 Nano、端末の読み上げです。合計約1.2GBのため、Wi-Fiでの取得をおすすめします。
 4. 画面翻訳は「他のアプリの上に重ねて表示」と画面共有、会話翻訳はマイク、カメラ翻訳はカメラの許可を、使うときに求められる。
-5. 画面翻訳の訳の下から元の文字が透けるのが気になる場合は、設定の画面で「訳の枠を透かさない」をオンにし、画面の手順に沿ってユーザー補助の「Mockingword（画面翻訳の訳の枠）」を有効にする（任意）。Android 13以降は、先にアプリ情報の︙から「制限付き設定を許可」が要る。画面の文字や内容は読み取らない。
 
-新しい版が出たら、設定の画面の「このアプリについて」で「更新を確認」→「ダウンロードして更新」を押すと、Releasesから取って上書きできます（設定とモデルは残ります）。初回だけ「提供元不明のアプリのインストール」の許可を求められます。
+GitHub版では新しい版が出たら、設定の画面の「このアプリについて」で「更新を確認」→「ダウンロードして更新」を押すと、Releasesから取って上書きできます（設定とモデルは残ります）。初回だけ「提供元不明のアプリのインストール」の許可を求められます。
 
 動く端末の条件：Android 13以上、64bit（arm64）。メモリは6GB以上を目安にしてください。翻訳が遅い端末では、設定の「性能」でスレッド数などを変え、「速さを測る」で比べられます。
 
 ## ライセンス
 
 - このリポジトリのソースコード：[MIT License](LICENSE)
-- 翻訳モデル PLaMo 3 Translate：[PLaMo Community License](https://plamo.preferredai.jp/info/plamo-community-license-ja)。モデルはアプリに同梱せず、使う人の端末が公式の配布元（Hugging Face）からダウンロードします。商用で使う場合は、ライセンスの条件を確かめてください。Built with PLaMo
+- 翻訳モデル PLaMo 3 Translate：[PLaMo Community License](https://plamo.preferredai.jp/info/plamo-community-license-ja)。モデルはアプリに同梱せず、使う人の端末が公式の配布元（Hugging Face）からダウンロードします。[契約全文](app/src/main/assets/licenses/plamo-ja.txt)はアプリ内でも読めます。商業目的での利用には、利用者または組織による事前登録と収入・売上の条件の確認、または別途契約が必要です。Built with PLaMo
 - 使っているライブラリとモデル（llama.cpp、sherpa-onnx、SenseVoice、Silero VAD、Supertonic 3（OpenRAIL-M）、ML Kit、PP-OCRなど）のライセンスは、アプリの設定の画面の「このアプリについて」と [docs/設計/アーキテクチャ.md](docs/設計/アーキテクチャ.md)「採用している技術」にあります。
 
 ## ビルド

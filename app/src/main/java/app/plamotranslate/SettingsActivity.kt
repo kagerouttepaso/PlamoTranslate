@@ -45,7 +45,6 @@ import app.plamotranslate.models.TranslationModel
 import app.plamotranslate.diagnostics.DiagnosticsSettings
 import app.plamotranslate.diagnostics.diagnosticsSummary
 import app.plamotranslate.screen.ScreenTranslateSettings
-import app.plamotranslate.screen.screenTranslateSummary
 
 /**
  * 設定（docs/設計/アーキテクチャ.md「設定の画面」）。トップに項目のグループを並べ、押すとそのページへ進む階層にする
@@ -90,7 +89,7 @@ private enum class SettingsPage(
 ) {
     MODEL("翻訳モデル", SettingsGroup.TRANSLATION, { modelSummary() }, { ModelPage() }),
     RECOGNITION("音声認識モデル", SettingsGroup.TRANSLATION, { recognitionSummary() }, { RecognitionCard() }),
-    SCREEN("画面翻訳", SettingsGroup.FEATURES, { screenTranslateSummary() }, { ScreenTranslateSettings() }),
+    SCREEN("画面翻訳", SettingsGroup.FEATURES, { "翻訳のキャッシュ" }, { ScreenTranslateSettings() }),
     SPEECH("読み上げ", SettingsGroup.FEATURES, { speechSummary() }, { SpeechCard() }),
     PERFORMANCE("性能", SettingsGroup.DETAIL, { "同時に訳す数、スレッド、速さを測る" }, {
         PerformanceCard(EngineHolder.state.collectAsStateWithLifecycle().value)

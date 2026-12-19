@@ -136,9 +136,9 @@ internal fun overlayParams(width: Int, height: Int, gravity: Int) = WindowManage
 ).apply { this.gravity = gravity }
 
 /** 撮影した画面の座標そのままに置くためのウィンドウの設定。ステータスバーや切り欠きの分ずらされないようにする。 */
-internal fun absoluteParams(rect: Rect, flags: Int, type: Int = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY) = WindowManager.LayoutParams(
+internal fun absoluteParams(rect: Rect, flags: Int) = WindowManager.LayoutParams(
     rect.width(), rect.height(),
-    type,
+    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
     flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
         WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
     PixelFormat.TRANSLUCENT,
@@ -170,18 +170,9 @@ class TranslationOverlay(private val context: Context, private val windowManager
     private val boxes = mutableListOf<View>()
     private val boxRects = mutableListOf<Rect>()
 
-    // 訳の枠を並べる、枠全体を囲む1つの触れないウィンドウと、それを置いた先（ユーザー補助のサービスの WindowManager か、自分の
-    // WindowManager）。枠を出すときに置き、消すとき（撮る前・取り消し）に同じ先から外す
     private var layer: FrameLayout? = null
-    private var layerHost: WindowManager? = null
     private var debugDrawing: View? = null
     private var statusView: TextView? = null
-
-    /**
-     * 訳の枠を透かさないか（設定の画面の「訳の枠を透かさない」。[OverlayAccessibilityService]）。
-     * true でもユーザー補助のサービスがつながっていなければ、今までどおり不透明度0.8で置く。
-     */
-    var opaqueWithAccessibility: () -> Boolean = { false }
 
     /** ステータス表示をタップしたとき（訳している途中なら取り消してから消すため、サービスが受ける）。無ければ消すだけ。 */
     var onStatusTap: (() -> Unit)? = null
@@ -202,7 +193,6 @@ class TranslationOverlay(private val context: Context, private val windowManager
     /** 「全体」の線を訳の枠と同じウィンドウに描く。Android のタッチ通過制限はウィンドウの不透明度を合算する。 */
     internal fun setDebugDrawing(drawing: View?, bounds: Rect? = null): Boolean {
         val frame = layer ?: return false
-        val host = layerHost ?: return false
         val params = frame.layoutParams as WindowManager.LayoutParams
         if (drawing == null && debugDrawing == null) return true
         val area = Rect(boxRects.first()).apply {
@@ -213,7 +203,7 @@ class TranslationOverlay(private val context: Context, private val windowManager
         params.y = area.top
         params.width = area.width()
         params.height = area.height()
-        host.updateViewLayout(frame, params)
+        windowManager.updateViewLayout(frame, params)
         for ((index, box) in boxes.withIndex()) {
             box.x = (boxRects[index].left - area.left).toFloat()
             box.y = (boxRects[index].top - area.top).toFloat()
@@ -237,13 +227,8 @@ class TranslationOverlay(private val context: Context, private val windowManager
     /** [slots] の位置に空の訳の枠を並べる。[status] は画面上部のステータス表示。 */
     fun show(slots: List<OverlaySlot>, status: String) {
         clear()
-        // ユーザー補助の重ね表示なら不透明のまま操作を通せる。ウィンドウはそのサービスの WindowManager から置く
-        val a11y = if (opaqueWithAccessibility()) OverlayAccessibilityService.instance else null
-        val host = a11y?.getSystemService(WindowManager::class.java) ?: windowManager
-        val viewContext: Context = a11y ?: context
-        val type = if (a11y != null) WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY else WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
         val rects = slots.map { OverlayStyle.boxRect(context, it) }
-        val layer = placeLayer(rects, host, viewContext, type, alpha = if (a11y != null) 1f else passThroughAlpha)
+        val layer = placeLayer(rects)
         if (layer == null && rects.isNotEmpty()) {
             // 置けなかったことをコールバックで伝えて終える（受けた側が取り消して上部に出すので、「翻訳中」は出さない）
             onBoxesUnplaced?.invoke()
@@ -253,7 +238,7 @@ class TranslationOverlay(private val context: Context, private val windowManager
             val origin = layer.second
             for ((slot, rect) in slots.zip(rects)) {
                 // 吹き出しまで広げた枠の横書きは、行を真ん中に寄せる
-                val box = if (slot.vertical) VerticalTextView(viewContext) else HorizontalTextView(viewContext, center = slot.bubble)
+                val box = if (slot.vertical) VerticalTextView(context) else HorizontalTextView(context, center = slot.bubble)
                 // 元の画面の背景色と文字色にそろえる（2026-11-05、作者の要望）。太字と背景色の縁取りで読みやすくする（OverlayStyle）
                 box.setBackgroundColor(slot.colors.background)
                 when (box) {
@@ -280,16 +265,15 @@ class TranslationOverlay(private val context: Context, private val windowManager
     /**
      * 枠全体を囲む長方形に、枠を並べるウィンドウを置く。ウィンドウと、その画面での範囲を返す。枠が無いか、置けなければ null（枠は出さない）。
      */
-    private fun placeLayer(rects: List<Rect>, host: WindowManager, viewContext: Context, type: Int, alpha: Float): Pair<FrameLayout, Rect>? {
+    private fun placeLayer(rects: List<Rect>): Pair<FrameLayout, Rect>? {
         if (rects.isEmpty()) return null
         val bounds = Rect(rects.first()).apply { rects.drop(1).forEach { union(it) } }
-        val params = absoluteParams(bounds, WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE, type).apply { this.alpha = alpha }
-        val created = FrameLayout(viewContext)
-        return runCatching { host.addView(created, params) }
+        val params = absoluteParams(bounds, WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE).apply { alpha = passThroughAlpha }
+        val created = FrameLayout(context)
+        return runCatching { windowManager.addView(created, params) }
             .onFailure { Logs.w("画面翻訳: 訳の枠のウィンドウを置けませんでした", it) }
             .map {
                 layer = created
-                layerHost = host
                 created to bounds
             }.getOrNull()
     }
@@ -374,9 +358,8 @@ class TranslationOverlay(private val context: Context, private val windowManager
     /** 訳の枠とステータス表示を消し、枠のウィンドウも外す。 */
     fun clear() {
         // 外せなかったウィンドウは画面に残るので、記録する（2026-11-12、消したはずの訳の枠が撮影に写ったことがあった）
-        layer?.let { v -> runCatching { layerHost?.removeView(v) }.onFailure { Logs.w("画面翻訳: 訳の枠のウィンドウを外せませんでした", it) } }
+        layer?.let { v -> runCatching { windowManager.removeView(v) }.onFailure { Logs.w("画面翻訳: 訳の枠のウィンドウを外せませんでした", it) } }
         layer = null
-        layerHost = null
         debugDrawing = null
         boxes.clear()
         boxRects.clear()

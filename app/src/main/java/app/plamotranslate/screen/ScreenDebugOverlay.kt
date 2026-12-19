@@ -38,7 +38,7 @@ internal class ScreenDebugOverlay(
     private var touchCanvas: ScreenDebugCanvas? = null
     private var overviewCanvas: ScreenDebugCanvas? = null
     private var overviewIsShared = false
-    private var overviewHost: WindowManager? = null
+    private var overviewAttached = false
     private var barView: LinearLayout? = null
     private var listView: ScrollView? = null
     private var card: ScreenDebugCard? = null
@@ -56,7 +56,7 @@ internal class ScreenDebugOverlay(
 
     val isDrawing: Boolean
         get() = isVisible && (
-            touchCanvas?.visibility == View.VISIBLE || overviewIsShared || overviewHost != null ||
+            touchCanvas?.visibility == View.VISIBLE || overviewIsShared || overviewAttached ||
                 listView?.visibility == View.VISIBLE
         )
 
@@ -85,7 +85,7 @@ internal class ScreenDebugOverlay(
         this.visible = visible
         if (!visible) dismissCard()
         updateCanvasVisibility()
-        if (overviewHost != null) {
+        if (overviewAttached) {
             overviewCanvas?.visibility = if (visible) View.VISIBLE else View.INVISIBLE
         }
         barView?.visibility = if (visible) View.VISIBLE else View.INVISIBLE
@@ -151,30 +151,23 @@ internal class ScreenDebugOverlay(
     }
 
     private fun placeOverview(view: ScreenDebugCanvas, bounds: Rect) {
-        // ユーザー補助のウィンドウなら、背後のアプリのタッチに「覆われている」が付かない。
-        val trustedHost = OverlayAccessibilityService.instance?.getSystemService(WindowManager::class.java)
-        if (trustedHost != null && placePassiveOverview(view, bounds, trustedHost, trusted = true)) return
         overviewIsShared = translation.setDebugDrawing(view, bounds)
         if (!overviewIsShared && translation.boxBounds.isEmpty()) {
-            placePassiveOverview(view, bounds, windowManager, trusted = false)
+            placePassiveOverview(view, bounds)
         }
     }
 
-    private fun placePassiveOverview(view: View, bounds: Rect, host: WindowManager, trusted: Boolean): Boolean {
-        val type = if (trusted) WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
-            else WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-        val params = absoluteParams(bounds, WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE, type).apply {
-            if (!trusted) {
-                alpha = context.getSystemService(InputManager::class.java)?.maximumObscuringOpacityForTouch ?: 0.8f
-            }
+    private fun placePassiveOverview(view: View, bounds: Rect) {
+        val params = absoluteParams(bounds, WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE).apply {
+            alpha = context.getSystemService(InputManager::class.java)?.maximumObscuringOpacityForTouch ?: 0.8f
         }
         view.visibility = if (visible) View.VISIBLE else View.INVISIBLE
-        return runCatching { host.addView(view, params) }.onSuccess { overviewHost = host }.isSuccess
+        overviewAttached = runCatching { windowManager.addView(view, params) }.isSuccess
     }
 
     private fun removeOverview() {
-        overviewHost?.let { host -> overviewCanvas?.let { runCatching { host.removeViewImmediate(it) } } }
-        overviewHost = null
+        if (overviewAttached) overviewCanvas?.let { runCatching { windowManager.removeViewImmediate(it) } }
+        overviewAttached = false
         if (overviewIsShared) translation.setDebugDrawing(null)
         overviewIsShared = false
     }

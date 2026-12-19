@@ -6,7 +6,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
@@ -129,20 +129,20 @@ fun SetupScreen(items: List<DownloadItem>) {
                     { if (it == SpeechEngine.SUPERTONIC) "${it.note}・約${ModelBundle.SPEECH.size / 1_000_000}MB" else it.note },
                     scheme.surfaceContainerHigh, scheme.onSurface, scheme.primary,
                 )
+                LicenseAgreementNote()
                 val total = remember(bundles, items) { bundles.filterNot { it.isPresent(context) }.sumOf { it.size } }
                 Button(
                     onClick = {
                         if (speech == SpeechEngine.SUPERTONIC && !SpeechPreferences(context).supertonicAgreed) askConsent = true else start()
                     },
-                    modifier = Modifier.fillMaxWidth().height(56.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
                     shape = RoundedCornerShape(28.dp),
-                ) { Text("ダウンロード（約${total / 1_000_000}MB）", style = MaterialTheme.typography.titleMedium) }
+                ) { Text("同意してダウンロード（約${total / 1_000_000}MB）", style = MaterialTheme.typography.titleMedium) }
                 Text(
                     "Wi-Fiでの実行をおすすめします。後から設定の画面で替えられます。",
                     style = MaterialTheme.typography.bodySmall,
                     color = scheme.onSurfaceVariant,
                 )
-                LicenseAgreementNote()
             }
             if (items.isNotEmpty()) {
                 Card(

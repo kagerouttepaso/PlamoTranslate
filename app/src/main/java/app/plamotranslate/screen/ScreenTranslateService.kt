@@ -23,7 +23,6 @@ import android.view.WindowManager
 import android.widget.Toast
 import app.plamotranslate.EngineHolder
 import app.plamotranslate.AdvancedPreferences
-import app.plamotranslate.R
 import app.plamotranslate.log.Logs
 import app.plamotranslate.models.TranslationModel
 import app.plamotranslate.pipeline.translation.ModelState
@@ -66,7 +65,7 @@ import kotlinx.coroutines.launch
  * - 作業の実行：状態遷移が返した作業（[Effect]）を、端末の部品（撮影・文字認識・翻訳のストリーム・訳の枠）で行い、結果をセッション番号つきの
  *   出来事として状態遷移へ返す（[perform]）。
  * - 監視：届いた画面を、待ちの間は開始の判定A（[StartJudge]）へ、訳している間と表示している間は有効性の判定B（[ValidityJudge]）へ渡す（[watch]）。
- * - イベント：フローティングボタン・メニュー・ほかのアプリに触れた・ユーザー補助の画面の切り替わり・画面の回転を、出来事にして状態遷移へ渡す。
+ * - イベント：フローティングボタン・メニュー・ほかのアプリに触れた・画面の回転を、出来事にして状態遷移へ渡す。
  *
  * 状態・判定器・作業の材料は、すべてメインスレッドで触る。
  */
@@ -160,11 +159,7 @@ class ScreenTranslateService : Service() {
             it.onStatusLayout = ::placeComputeOverlay
             it.onStatusTap = { dispatch(SessionEvent.StatusTapped) }
             it.onBoxesUnplaced = { work?.let { w -> dispatch(SessionEvent.BoxesUnplaced(w.session)) } }
-            it.opaqueWithAccessibility = { preferences.opaqueOverlay }
         }
-        // ユーザー補助がつながっていれば、ほかのアプリ・画面への切り替わりをイベントにする（docs/資料/端末の能力.md「問い1」）
-        OverlayAccessibilityService.onWindowChanged = ::onWindowChanged
-        OverlayAccessibilityService.onScrolled = ::onScrolled
         touchWatcher = TouchWatcher(this, wm, ::onScreenTouch).also { it.show() }
         menu = ScreenMenu(this, wm).also {
             it.onDismiss = {
@@ -183,7 +178,6 @@ class ScreenTranslateService : Service() {
         loop.start(preferences.trigger.toTrigger())
         placeComputeOverlay()
         scope.launch { watch() }
-        scope.launch { watchAccessibility() }
         registerDebugReceiver()
         _running.value = true
         return START_NOT_STICKY
@@ -543,40 +537,6 @@ class ScreenTranslateService : Service() {
         dispatch(SessionEvent.OutsideTouched)
     }
 
-    /** ほかのアプリ・画面への切り替わり（ユーザー補助のイベント。アプリの切り替え・ホーム・最近使ったアプリ・別の画面）。 */
-    private fun onWindowChanged() {
-        dispatch(SessionEvent.Invalidated("ほかのアプリの画面が切り替わった"))
-    }
-
-    /**
-     * ほかのアプリの中身がスクロールした（ユーザー補助のイベント）。原文が動いたので、訳している途中の処理と出している訳を取り消す。
-     * ユーザー補助のイベントは約0.1秒間引いて届くので、通常のモードでは判定Bの「画面が変わった」が先に取り消すことが多い。
-     * 判定Bが遅いとき（動く画面のモードは画面全体の変化を見ず、外周を3回の中央値で比べる）に先に効く予備のシグナル（2026-11-12に実機で確かめた）。
-     */
-    private fun onScrolled() {
-        dispatch(SessionEvent.Invalidated("スクロールした"))
-    }
-
-    /**
-     * ユーザー補助が「有効なのにつながっていない」（端末に止められて切り離された）ことを見つけて知らせる（docs/設計/画面翻訳.md
-     * 「使える能力と組み立て」）。切り離されると、訳の枠は透ける重ね表示に、イベントは画面の監視だけになる。
-     * 始めた直後はつながるまで少しかかるので、待ってから見る。その後は、つながりが切れたときに見る。
-     */
-    private suspend fun watchAccessibility() {
-        delay(A11Y_CHECK_DELAY_MS)
-        notifyIfDetached()
-        // 今の値はすぐ上で見たので、変わったときだけ見る
-        OverlayAccessibilityService.connected.drop(1).collect { connected -> if (!connected) notifyIfDetached() }
-    }
-
-    private fun notifyIfDetached() {
-        if (!preferences.opaqueOverlay || !OverlayAccessibilityService.isDetached(this)) return
-        Logs.w("画面翻訳: ユーザー補助が有効なのにつながっていない")
-        val text = "ユーザー補助が切れています。ユーザー補助の設定で「${getString(R.string.a11y_overlay_label)}」を一度オフにしてからオンにしてください"
-        overlay?.showStatus(text)
-        Toast.makeText(this, text, Toast.LENGTH_LONG).show()
-    }
-
     /** 場面の設定（認識モードと訳の消え方から組み立てる撮り方・読み方・判定器）を今の設定に合わせ、判定器を作り直す。 */
     private fun applyProfile() {
         profile = preferences.settings.scene
@@ -662,8 +622,6 @@ class ScreenTranslateService : Service() {
 
     override fun onDestroy() {
         debugReceiver?.let { unregisterReceiver(it) }
-        OverlayAccessibilityService.onWindowChanged = null
-        OverlayAccessibilityService.onScrolled = null
         work?.let { cancel(it.session) }
         scope.cancel()
         computeOverlay?.remove()
@@ -716,8 +674,6 @@ class ScreenTranslateService : Service() {
         /** 訳の枠を隠してから、のぞく画面が届くのを待つ上限。 */
         private const val PEEK_TIMEOUT_MS = 600L
 
-        /** 始めてから、ユーザー補助が切り離されていないかを見るまでの待ち（始めた直後はつながるまで少しかかる）。 */
-        private const val A11Y_CHECK_DELAY_MS = 3000L
 
         const val EXTRA_RESULT_CODE = "resultCode"
         const val EXTRA_DATA = "data"

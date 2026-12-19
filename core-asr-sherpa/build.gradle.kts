@@ -10,6 +10,12 @@ java {
     targetCompatibility = JavaVersion.VERSION_17
 }
 
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    }
+}
+
 val sherpaAar = rootProject.file("third_party/sherpa-onnx/sherpa-onnx-static-link-onnxruntime-${libs.versions.sherpa.onnx.get()}.aar")
 val sherpaClassesDir = layout.buildDirectory.dir("sherpa-classes")
 val sherpaClassesJar = sherpaClassesDir.map { it.file("classes.jar") }

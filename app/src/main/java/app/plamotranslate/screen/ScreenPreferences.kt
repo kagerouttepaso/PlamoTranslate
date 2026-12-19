@@ -96,14 +96,6 @@ internal class ScreenPreferences(context: Context) {
     private inline fun <reified T : Enum<T>> parse(key: String, default: T): T =
         enumValues<T>().firstOrNull { it.name == prefs.getString(key, null) } ?: default
 
-    /**
-     * 訳の枠を透かさないか（設定の画面で切り替える。ユーザー補助のサービス OverlayAccessibilityService を使う）。
-     * オンでもユーザー補助が有効でなければ、今までどおり不透明度0.8で置く。
-     */
-    var opaqueOverlay: Boolean
-        get() = prefs.getBoolean(KEY_OPAQUE_OVERLAY, false)
-        set(value) = prefs.edit().putBoolean(KEY_OPAQUE_OVERLAY, value).apply()
-
     private companion object {
         const val KEY_SOURCE = "source"
         const val KEY_LEGACY_LANGUAGE = "language"
@@ -112,6 +104,5 @@ internal class ScreenPreferences(context: Context) {
         const val KEY_DISMISSAL = "dismissal"
         const val KEY_FIT_BUBBLES = "fit_bubbles"
         const val KEY_GROUPING = "grouping"
-        const val KEY_OPAQUE_OVERLAY = "opaque_overlay"
     }
 }

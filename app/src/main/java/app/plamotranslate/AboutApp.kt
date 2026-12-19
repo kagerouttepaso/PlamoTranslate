@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import app.plamotranslate.update.NETWORK_NOTICE
 import app.plamotranslate.update.UpdateSection
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -43,7 +44,7 @@ import kotlinx.coroutines.withContext
  * - モデルはアプリに同梱せず、端末が入手元から取る。名前・作者・ライセンス名・元のモデルと入手元を明記し、全文かその置き場を示す。
  * - アプリに組み込んだソフトウェアは、ライセンス文の全文を assets/licenses/ に同梱し、ここから読めるようにする（MIT・BSD・Apache-2.0 の条件）。
  *   全文の作り方は docs/手順/開発環境.md「ライセンス文を集め直す」。
- * - PLaMo Community License 第4条の「Built with PLaMo」の明示と、契約の写し（条文へのリンク）。
+ * - PLaMo Community License 第4条の「Built with PLaMo」の明示と、契約全文と配布元へのリンク。
  * - ML Kit の規約が求める、Google への利用の指標の送信の説明。
  */
 
@@ -56,6 +57,7 @@ const val PRIVACY_URL = "https://github.com/kagerouttepaso/PlamoTranslate/blob/m
 
 /** 同梱したライセンス文（assets/licenses/ の中のファイル名）。 */
 enum class LicenseText(val title: String, val asset: String, val software: Boolean) {
+    PLAMO("PLaMo Community License（2026-11-17改定）", "plamo-ja.txt", software = false),
     APACHE("Apache License 2.0（全文）", "apache-2.0.txt", software = true),
     NATIVE("組み込んだネイティブのライブラリ", "native.txt", software = true),
     MAVEN("Android のライブラリの一覧", "maven.txt", software = true),
@@ -79,12 +81,15 @@ private data class ModelNotice(
     val source: String? = null,
 )
 
+private fun plamoNotice(size: String) = ModelNotice(
+    "PLaMo 3 Translate $size（GGUF）", "翻訳", "Preferred Networks",
+    "PLaMo Community License", PLAMO_LICENSE_URL, LicenseText.PLAMO,
+    source = "https://huggingface.co/pfnet/plamo-3-translate-${size.lowercase()}-GGUF",
+)
+
 private val MODELS = listOf(
-    ModelNotice(
-        "PLaMo 3 Translate 0.8B・2B（GGUF）", "翻訳", "Preferred Networks",
-        "PLaMo Community License", PLAMO_LICENSE_URL,
-        source = "https://huggingface.co/pfnet/plamo-3-translate-0.8b-GGUF",
-    ),
+    plamoNotice("0.8B"),
+    plamoNotice("2B"),
     ModelNotice(
         "SenseVoice Small（sherpa-onnx 用の int8 版）", "音声認識", "Alibaba Group（FunAudioLLM）",
         "FunASR Model Open Source License Agreement 1.1", "https://huggingface.co/FunAudioLLM/SenseVoiceSmall", LicenseText.FUNASR,
@@ -157,23 +162,20 @@ fun BuiltWithPlamoLabel(modifier: Modifier = Modifier) {
     )
 }
 
-/**
- * 初回のモデルの準備の画面に出す、ライセンスへの案内。モデルを使うとライセンスに同意したことになる（契約の前文）。
- * 契約は18歳以上か、法定代理人の同意を求める（第2条）。
- */
+/** モデルを取得する前と、取得後の設定から同じ利用条件を読めるようにする。 */
 @Composable
 fun LicenseAgreementNote() {
-    val context = LocalContext.current
+    var showLicense by remember { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        BuiltWithPlamoLabel()
         Text(
-            "翻訳モデルPLaMo 3 Translateは、PLaMo Community Licenseのもとで使えます。" +
-                "ダウンロードして使うと、このライセンスに同意したことになります。" +
-                "18歳未満の方は、保護者の同意を得てから使ってください。個人の利用と非商用の利用は無料です。",
+            "翻訳モデルはPreferred Networksの公式配布元から取得します。趣味や学習などの私的利用は無料で、登録は不要です。" +
+                "事業や組織内で使う場合は、利用者または組織による事前登録か別途契約が必要です。18歳未満の方は保護者の同意を得てください。",
             style = MaterialTheme.typography.bodySmall,
         )
-        TextButton(onClick = { openUrl(context, PLAMO_LICENSE_URL) }) { Text("ライセンスを読む") }
-        BuiltWithPlamoLabel()
+        TextButton(onClick = { showLicense = true }) { Text("PLaMoの利用条件を読む") }
     }
+    if (showLicense) LicenseTextDialog(LicenseText.PLAMO) { showLicense = false }
 }
 
 /** 設定の「このアプリについて」のページ。版と更新、非公式であること、通信とプライバシー。 */
@@ -194,7 +196,7 @@ fun AboutCard(version: String) {
             Text("通信とプライバシー", style = MaterialTheme.typography.titleSmall)
             Text(
                 "翻訳・音声認識・文字の認識・読み上げは、すべて端末の中で動きます。訳す文字・画像・声を端末の外へ送ることはありません。" +
-                    "通信するのは、モデルのダウンロード、「更新を確認」を押したとき、" +
+                    NETWORK_NOTICE +
                     "文字の認識に使う Google の ML Kit が利用の指標（端末の機種、OSとアプリの版、処理の時間など。画像や文字は含まない）を" +
                     " Google へ送るときです。落ちたときの不具合の記録も端末の中に置くだけで、書き出すのは本人の操作のときだけです。",
                 style = MaterialTheme.typography.bodySmall,
@@ -221,6 +223,14 @@ fun LicensesCard() {
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("使っているモデル（端末がダウンロードする）", style = MaterialTheme.typography.titleSmall)
+            LicenseAgreementNote()
+            TextButton(onClick = { openUrl(context, "https://forms.gle/mTL8tBLrMYXKNZD56") }) {
+                Text("PLaMoの商用利用登録（PFN）")
+            }
+            Text(
+                "訳文を第三者に渡すときや公開するときは、訳文で学習したモデルにも契約が適用されることを伝えてください。書籍や論文などの翻訳の公表については第5条をご確認ください。",
+                style = MaterialTheme.typography.bodySmall,
+            )
             MODELS.forEach { m ->
                 Column {
                     Text("${m.name}（${m.role}）", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
@@ -228,7 +238,7 @@ fun LicensesCard() {
                     Text("ライセンス：${m.license}", style = MaterialTheme.typography.bodySmall)
                     Row {
                         TextButton(onClick = { openUrl(context, m.url) }, contentPadding = PaddingValues(0.dp)) {
-                            Text("元のモデル", style = MaterialTheme.typography.labelSmall)
+                            Text(if (m.text == LicenseText.PLAMO) "契約原文" else "元のモデル", style = MaterialTheme.typography.labelSmall)
                         }
                         m.source?.let { src ->
                             TextButton(onClick = { openUrl(context, src) }, contentPadding = PaddingValues(start = 16.dp)) {
