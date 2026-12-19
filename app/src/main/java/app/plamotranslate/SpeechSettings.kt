@@ -58,13 +58,7 @@ fun SpeechCard() {
     var askConsent by remember { mutableStateOf(false) }
     var agreed by remember { mutableStateOf(preferences.supertonicAgreed) }
     val present = remember(download) { ModelCatalog.speechPresent(context) }
-    // 声の数はモデルを読み込むと分かる。Supertonic 3を選んでいてモデルがあれば、開いたときに読み込む
-    var voices by remember { mutableStateOf(0) }
-    LaunchedEffect(present, engine) {
-        if (present && engine == SpeechEngine.SUPERTONIC) {
-            voices = runCatching { ReadAloud.supertonicVoices(context) }.getOrDefault(0)
-        }
-    }
+    val canUseSupertonic = engine.canUseSupertonic(agreed, present)
 
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -113,7 +107,11 @@ fun SpeechCard() {
                         onDismiss = { askConsent = false },
                     )
                 }
-                if (present) {
+                if (canUseSupertonic) {
+                    var voices by remember { mutableStateOf(0) }
+                    LaunchedEffect(Unit) {
+                        voices = runCatching { ReadAloud.supertonicVoices(context) }.getOrDefault(0)
+                    }
                     Text("音質（ステップ数 $steps）", style = MaterialTheme.typography.titleSmall)
                     Slider(
                         value = steps.toFloat(),
@@ -126,9 +124,7 @@ fun SpeechCard() {
                         "増やすと話している最中のザラつきが減り、読み始めるまでが長くなります（既定 ${SupertonicSpeaker.DEFAULT_STEPS}）。",
                         style = MaterialTheme.typography.bodySmall,
                     )
-                }
-                if (present && voices > 0) {
-                    Text("声", style = MaterialTheme.typography.titleSmall)
+                    if (voices > 0) Text("声", style = MaterialTheme.typography.titleSmall)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         (0 until voices).forEach { v ->
                             FilterChip(

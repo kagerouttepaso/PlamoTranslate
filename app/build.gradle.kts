@@ -60,7 +60,7 @@ android {
             dimension = "distribution"
             // 56・57は配布済みベータ、58は移行案内用APKに確保する。
             versionCode = 59
-            versionName = "1.0.0-beta.1+review.1"
+            versionName = "1.0.0-beta.1+review.2"
             signingConfig = signingConfigs.findByName("upload")
         }
     }

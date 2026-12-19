@@ -148,25 +148,25 @@ object ReadAloud {
         }
     }
 
-    /** Supertonic 3の声の数（設定の画面の選択肢）。モデルが無ければ0。 */
+    /** 設定画面の声の数。利用条件への同意前には試走も行わない。 */
     suspend fun supertonicVoices(context: Context): Int =
-        if (!ModelCatalog.speechPresent(context)) 0 else supertonic(context.applicationContext).voices()
+        supertonic(context.applicationContext, SpeechPreferences(context))?.voices() ?: 0
 
     /** Supertonic 3を選んでいて、利用条件に同意し、モデルがそろっていて、その言語を読めれば使う。それ以外は端末の読み上げ。 */
     private fun speakerFor(app: Context, lang: String): Speaker {
         val preferences = SpeechPreferences(app)
-        if (preferences.engine == SpeechEngine.SUPERTONIC && preferences.supertonicAgreed && ModelCatalog.speechPresent(app)) {
-            val s = supertonic(app)
-            if (s.supports(lang)) {
-                s.voice = preferences.voice
-                s.speed = preferences.speed
-                s.steps = preferences.steps
-                return s
-            }
+        val s = supertonic(app, preferences)
+        if (s != null && s.supports(lang)) {
+            s.voice = preferences.voice
+            s.speed = preferences.speed
+            s.steps = preferences.steps
+            return s
         }
         return system ?: SystemSpeaker(app).also { system = it }
     }
 
-    private fun supertonic(app: Context): SupertonicSpeaker =
-        supertonic ?: SupertonicSpeaker(ModelCatalog.speechDir(app), AndroidCpuCompute).also { supertonic = it }
+    private fun supertonic(app: Context, preferences: SpeechPreferences): SupertonicSpeaker? {
+        if (!preferences.engine.canUseSupertonic(preferences.supertonicAgreed, ModelCatalog.speechPresent(app))) return null
+        return supertonic ?: SupertonicSpeaker(ModelCatalog.speechDir(app), AndroidCpuCompute).also { supertonic = it }
+    }
 }
