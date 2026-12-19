@@ -11,7 +11,16 @@ val local = Properties().apply {
     rootProject.file("local.properties").takeIf { it.exists() }?.reader(Charsets.UTF_8)?.use { load(it) }
 }
 
+// ストア向けとアプリ内で、同じ版のプライバシーポリシーを使う。
+val privacyAssets = layout.buildDirectory.dir("generated/privacyAssets")
+val copyPrivacyPolicy = tasks.register<Sync>("copyPrivacyPolicy") {
+    from(rootProject.file("PRIVACY.md"))
+    into(privacyAssets)
+}
+tasks.named("preBuild") { dependsOn(copyPrivacyPolicy) }
+
 android {
+    sourceSets.getByName("main").assets.srcDir(privacyAssets)
     namespace = "app.plamotranslate"
     compileSdk = 36
     // ネイティブライブラリのビルドと同じNDKで、配布APKのデバッグ情報を除去する。
@@ -51,7 +60,7 @@ android {
             dimension = "distribution"
             // 56・57は配布済みベータ、58は移行案内用APKに確保する。
             versionCode = 59
-            versionName = "1.0.0-beta.1"
+            versionName = "1.0.0-beta.1+review.1"
             signingConfig = signingConfigs.findByName("upload")
         }
     }

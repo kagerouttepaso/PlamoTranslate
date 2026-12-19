@@ -158,7 +158,7 @@ fun SpeechCard() {
                 }
             }
             if (engine == SpeechEngine.SYSTEM) {
-                Text("端末の読み上げの速さと声は、Androidの設定の「テキスト読み上げの出力」で変えます。", style = MaterialTheme.typography.bodySmall)
+                Text("音声の追加や速さの変更は、Androidの設定の「テキスト読み上げの出力」で行えます。", style = MaterialTheme.typography.bodySmall)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(

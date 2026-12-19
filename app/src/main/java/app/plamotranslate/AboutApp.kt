@@ -41,7 +41,7 @@ import kotlinx.coroutines.withContext
 
 /*
  * 配布のための表示（docs/判断/2026-11-13_ライセンスの表示を同梱した全文と明記にする.md）。
- * - モデルはアプリに同梱せず、端末が入手元から取る。名前・作者・ライセンス名・元のモデルと入手元を明記し、全文かその置き場を示す。
+ * - モデルは端末が入手元から取る。名前・作者・ライセンス名・元のモデルと入手元を明記し、利用条件の全文を同梱する。
  * - アプリに組み込んだソフトウェアは、ライセンス文の全文を assets/licenses/ に同梱し、ここから読めるようにする（MIT・BSD・Apache-2.0 の条件）。
  *   全文の作り方は docs/手順/開発環境.md「ライセンス文を集め直す」。
  * - PLaMo Community License 第4条の「Built with PLaMo」の明示と、契約全文と配布元へのリンク。
@@ -52,8 +52,9 @@ const val BUILT_WITH_PLAMO = "Built with PLaMo"
 
 const val PLAMO_LICENSE_URL = "https://plamo.preferredai.jp/info/plamo-community-license-ja"
 
-/** プライバシーポリシー（リポジトリの PRIVACY.md）。 */
-const val PRIVACY_URL = "https://github.com/kagerouttepaso/PlamoTranslate/blob/main/PRIVACY.md"
+internal const val ML_KIT_NOTICE =
+    "画面翻訳やカメラ翻訳で文字を認識するとき、GoogleのML Kitは、診断と利用状況の分析のために、" +
+        "インストールごとの識別子、端末の機種、OSやアプリのバージョン、処理時間などをGoogleに送ります。画像や認識した文字は送りません。"
 
 /** 同梱したライセンス文（assets/licenses/ の中のファイル名）。 */
 enum class LicenseText(val title: String, val asset: String, val software: Boolean) {
@@ -65,6 +66,7 @@ enum class LicenseText(val title: String, val asset: String, val software: Boole
     ONNXRUNTIME("ONNX Runtime が使う第三者のソフトウェア", "onnxruntime-third-party-notices.txt", software = true),
     OPENRAIL("BigScience Open RAIL-M License（Supertonic 3）", "supertonic-openrail-m.txt", software = false),
     FUNASR("FunASR Model Open Source License Agreement 1.1（SenseVoice）", "funasr-model-license.txt", software = false),
+    SILERO("MIT License（Silero VAD）", "silero-mit.txt", software = false),
 }
 
 /**
@@ -77,7 +79,7 @@ private data class ModelNotice(
     val author: String,
     val license: String,
     val url: String,
-    val text: LicenseText? = null,
+    val text: LicenseText,
     val source: String? = null,
 )
 
@@ -113,7 +115,7 @@ private val MODELS = listOf(
     ),
     ModelNotice(
         "Silero VAD", "話しているかの判定", "Silero Team（Copyright (c) 2020-present Silero Team）",
-        "MIT License", "https://github.com/snakers4/silero-vad/blob/master/LICENSE",
+        "MIT License", "https://github.com/snakers4/silero-vad", LicenseText.SILERO,
         source = "https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models",
     ),
     ModelNotice(
@@ -182,6 +184,7 @@ fun LicenseAgreementNote() {
 @Composable
 fun AboutCard(version: String) {
     val context = LocalContext.current
+    var showPrivacy by remember { mutableStateOf(false) }
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("${stringResource(R.string.app_name)} $version", style = MaterialTheme.typography.titleMedium)
@@ -195,14 +198,13 @@ fun AboutCard(version: String) {
 
             Text("通信とプライバシー", style = MaterialTheme.typography.titleSmall)
             Text(
-                "翻訳・音声認識・文字の認識・読み上げは、すべて端末の中で動きます。訳す文字・画像・声を端末の外へ送ることはありません。" +
-                    NETWORK_NOTICE +
-                    "文字の認識に使う Google の ML Kit が利用の指標（端末の機種、OSとアプリの版、処理の時間など。画像や文字は含まない）を" +
-                    " Google へ送るときです。落ちたときの不具合の記録も端末の中に置くだけで、書き出すのは本人の操作のときだけです。",
+                "翻訳・音声認識・文字認識は端末内で行います。端末の読み上げには、通信不要と確認できた音声だけを使います。" +
+                    NETWORK_NOTICE,
                 style = MaterialTheme.typography.bodySmall,
             )
+            Text(ML_KIT_NOTICE, style = MaterialTheme.typography.bodySmall)
             Row {
-                TextButton(onClick = { openUrl(context, PRIVACY_URL) }, contentPadding = PaddingValues(0.dp)) {
+                TextButton(onClick = { showPrivacy = true }, contentPadding = PaddingValues(0.dp)) {
                     Text("プライバシーポリシー", style = MaterialTheme.typography.labelMedium)
                 }
                 TextButton(
@@ -213,6 +215,7 @@ fun AboutCard(version: String) {
 
         }
     }
+    if (showPrivacy) DocumentDialog("プライバシーポリシー", "PRIVACY.md") { showPrivacy = false }
 }
 
 /** 設定の「ライセンス」のページ。使っているモデルとソフトウェアのライセンスと、同梱した全文。 */
@@ -245,10 +248,8 @@ fun LicensesCard() {
                                 Text("入手元", style = MaterialTheme.typography.labelSmall)
                             }
                         }
-                        m.text?.let { t ->
-                            TextButton(onClick = { shown = t }, contentPadding = PaddingValues(start = 16.dp)) {
-                                Text("ライセンスの全文", style = MaterialTheme.typography.labelSmall)
-                            }
+                        TextButton(onClick = { shown = m.text }, contentPadding = PaddingValues(start = 16.dp)) {
+                            Text("ライセンスの全文", style = MaterialTheme.typography.labelSmall)
                         }
                     }
                 }
@@ -275,17 +276,22 @@ fun LicensesCard() {
 /** 同梱したライセンス文を全画面で出す。大きな文（数MB）もあるので、行ごとに並べて見える分だけ描く。 */
 @Composable
 fun LicenseTextDialog(text: LicenseText, onDismiss: () -> Unit) {
+    DocumentDialog(text.title, "licenses/${text.asset}", onDismiss)
+}
+
+@Composable
+private fun DocumentDialog(title: String, asset: String, onDismiss: () -> Unit) {
     val context = LocalContext.current
-    val lines by produceState<List<String>?>(null, text) {
+    val lines by produceState<List<String>?>(null, asset) {
         value = withContext(Dispatchers.IO) {
-            context.assets.open("licenses/${text.asset}").bufferedReader(Charsets.UTF_8).readLines()
+            context.assets.open(asset).bufferedReader(Charsets.UTF_8).readLines()
         }
     }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(modifier = Modifier.fillMaxSize()) {
             Column(Modifier.padding(16.dp)) {
                 Row {
-                    Text(text.title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                    Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                     TextButton(onClick = onDismiss) { Text("閉じる") }
                 }
                 val content = lines
@@ -294,7 +300,11 @@ fun LicenseTextDialog(text: LicenseText, onDismiss: () -> Unit) {
                 } else {
                     LazyColumn(Modifier.fillMaxSize()) {
                         items(content) { line ->
-                            Text(line, fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 14.sp)
+                            when {
+                                asset != "PRIVACY.md" -> Text(line, fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 14.sp)
+                                line.startsWith("## ") -> Text(line.drop(3), style = MaterialTheme.typography.titleMedium)
+                                !line.startsWith("# ") -> Text(line, style = MaterialTheme.typography.bodyMedium)
+                            }
                         }
                     }
                 }

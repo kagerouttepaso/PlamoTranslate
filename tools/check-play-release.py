@@ -39,6 +39,14 @@ def check_bundle(aab, tools):
             problems.append("GitHub版の更新結果を受け取るReceiverが残っている")
 
     with zipfile.ZipFile(aab) as archive:
+        assets = ROOT / "app/src/main/assets"
+        documents = {"PRIVACY.md": ROOT / "PRIVACY.md"}
+        for source in (assets / "licenses").glob("*.txt"):
+            documents[source.relative_to(assets).as_posix()] = source
+        for name, source in documents.items():
+            entry = f"base/assets/{name}"
+            if entry not in archive.namelist() or archive.read(entry) != source.read_bytes():
+                problems.append(f"{name} が未同梱か、作業ツリーの原文と異なる")
         dex = [n for n in archive.namelist() if "/dex/" in n and n.endswith(".dex")]
         if not dex:
             problems.append("DEXが見つからない")

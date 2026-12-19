@@ -17,6 +17,12 @@
     <!-- モデル取得とGitHub版の更新に使う。翻訳・認識の処理は通信しない -->
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
+
     <application
         android:name=".App"
         android:allowBackup="false"

@@ -129,6 +129,7 @@ fun SetupScreen(items: List<DownloadItem>) {
                     { if (it == SpeechEngine.SUPERTONIC) "${it.note}・約${ModelBundle.SPEECH.size / 1_000_000}MB" else it.note },
                     scheme.surfaceContainerHigh, scheme.onSurface, scheme.primary,
                 )
+                Text(ML_KIT_NOTICE, style = MaterialTheme.typography.bodySmall)
                 LicenseAgreementNote()
                 val total = remember(bundles, items) { bundles.filterNot { it.isPresent(context) }.sumOf { it.size } }
                 Button(

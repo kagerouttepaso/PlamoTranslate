@@ -1,22 +1,28 @@
 # プライバシーポリシー
 
-このアプリ（Androidアプリ、パッケージ名 `app.plamotranslate`）は、個人が作った非公式のアプリです。Preferred Networks とは関係ありません。
+Mockingword（Android版、パッケージ名 app.plamotranslate）は、個人が作った非公式のアプリです。Preferred Networks とは関係ありません。
 
 ## 端末の外へ送らないもの
 
-翻訳、音声認識、文字の認識、読み上げは、すべて端末の中で動きます。訳す文字、撮った画面やカメラの画像、マイクの声、訳した結果を、作者やほかの誰かのサーバーへ送ることはありません。作者は利用の記録や統計を集めていません。
+翻訳、音声認識、文字認識は端末内で行います。アプリは翻訳のために入力した文字、画面やカメラの画像、マイクの音声、訳文をサーバーに送りません。作者は利用の記録や統計を集めていません。
+
+端末の読み上げを使うと、Androidの音声エンジンに訳文が渡ります。アプリは、エンジンが導入済みで通信不要と示す音声だけを選びます。確認できなければ訳文を渡しません。Supertonic 3で読めない言語を端末の音声で読む場合も同じです。
 
 ## 通信するとき
 
-アプリが通信するのは、次のときだけです。
+モデルのダウンロード時には、Hugging FaceやGitHubに接続します。GitHub版でアプリの更新を確認・取得するときはGitHubに接続します。接続先にはIPアドレスなど、通信に必要な情報が伝わります。
 
-| いつ | 相手 | 送るもの |
-| --- | --- | --- |
-| モデルをダウンロードするとき（初めて使うとき、設定で別の翻訳モデル・音声認識モデルや読み上げの Supertonic 3 を選んだとき） | Hugging Face、GitHub | ファイルを取るための通常の通信（IPアドレスなど）。訳す内容は送らない |
-| GitHub版で設定の「更新を確認」「ダウンロードして更新」を押したとき | GitHub | 同上 |
-| 文字の認識（画面翻訳・カメラ翻訳）を使うとき | Google | Google の ML Kit が、性能と利用の指標（端末の機種、OSとアプリの版、処理の時間、エラーなど）を送る。画像や読み取った文字は送らない |
+画面翻訳やカメラ翻訳で文字を認識するとき、同梱のML Kitが診断と利用状況の分析のために情報をGoogleに送ります。対象にはインストールごとの識別子、端末の機種、OSとアプリのバージョン、処理時間、画像の形式や解像度、エラー情報が含まれます。画像や認識した文字は送りません。
 
-ML Kit が送るものの詳細は、Google の説明（[ML Kit のデータの開示](https://developers.google.com/ml-kit/android-data-disclosure)）にあります。Google での扱いは [Google のプライバシーポリシー](https://policies.google.com/privacy) に従います。
+ML Kitのデータの開示
+https://developers.google.com/ml-kit/android-data-disclosure
+
+Googleのプライバシーポリシー
+https://policies.google.com/privacy
+
+## 自分で共有するとき
+
+会話のログを共有すると、選んだアプリに会話の内容が渡ります。共有した後のデータの扱いは共有先によって異なります。
 
 ## 端末に残すもの
 
@@ -32,4 +38,5 @@ Google Play版には、アプリ自身がAPKを取得してインストールす
 
 ## 問い合わせ
 
-[GitHub の Issues](https://github.com/kagerouttepaso/PlamoTranslate/issues) へどうぞ。
+GitHubのIssuesで受け付けています。公開されるため、個人情報や翻訳内容を書き込まないでください。
+https://github.com/kagerouttepaso/PlamoTranslate/issues

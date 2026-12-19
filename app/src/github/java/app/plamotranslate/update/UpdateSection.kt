@@ -114,4 +114,4 @@ fun UpdateSection() {
     }
 }
 
-internal const val NETWORK_NOTICE = "通信するのは、モデルのダウンロード時、アプリの更新確認・取得時と、"
+internal const val NETWORK_NOTICE = "モデルのダウンロードとアプリの更新確認・取得には通信が必要です。"

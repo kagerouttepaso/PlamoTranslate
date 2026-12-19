@@ -1,6 +1,6 @@
 # Mockingword（Android）
 
-端末の中だけで動くAndroidの翻訳アプリです（旧名「PLaMo翻訳」）。翻訳にはPreferred NetworksのPLaMo 3 Translate（GGUF、Q4_K_M）を使い、llama.cppで端末上で推論します。訳す文字・画像・声を端末の外へ送ることはありません。通信するのは、モデルのダウンロード、GitHub版で更新を確認・取得するとき、文字の認識に使うGoogleのML Kitが利用の指標（画像や文字は含まない）をGoogleへ送るときだけです（[プライバシーポリシー](PRIVACY.md)）。
+端末内で翻訳するAndroidアプリです（旧名「PLaMo翻訳」）。Preferred NetworksのPLaMo 3 Translate（GGUF、Q4_K_M）をllama.cppで動かします。翻訳のために文字・画像・声をサーバーに送ることはありません。端末の読み上げには導入済みのオフライン音声を使います。モデルのダウンロード、GitHub版の更新、文字認識に使うML Kitの診断情報やインストール識別子については、[プライバシーポリシー](PRIVACY.md)をご覧ください。
 
 | 機能 | 内容 |
 | --- | --- |

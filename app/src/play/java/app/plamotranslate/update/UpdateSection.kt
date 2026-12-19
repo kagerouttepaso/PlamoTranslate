@@ -9,4 +9,4 @@ fun UpdateSection() {
     Text("アプリの更新はGoogle Playから受け取れます。", style = MaterialTheme.typography.bodySmall)
 }
 
-internal const val NETWORK_NOTICE = "通信するのは、モデルのダウンロード時と、"
+internal const val NETWORK_NOTICE = "モデルのダウンロードには通信が必要です。"
