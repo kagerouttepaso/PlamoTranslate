@@ -1,7 +1,6 @@
 package app.plamotranslate
 
 import android.content.Context
-import android.content.pm.ApplicationInfo
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -26,30 +25,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import app.plamotranslate.log.Logs
 import app.plamotranslate.ocr.MultiScriptOcr
 
 /**
- * 詳細設定の保存先（SharedPreferences の `advanced`）。ふつうは触らない調整と、不具合や遅さを調べるための記録の選択。
+ * 詳細設定の保存先（SharedPreferences の `advanced`）。画面翻訳などの調整。
  * 正式版でも、設定の画面の下の「詳細設定を表示」で出せる（2026-11-15、作者の要望。調整の値をデバッグ版だけにせず、
  * 正式の署名の版で出先でも測れるようにする）。
  */
 class AdvancedPreferences(context: Context) {
     private val prefs = context.getSharedPreferences("advanced", Context.MODE_PRIVATE)
-    private val debuggable = context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
 
     /** 設定のトップに「詳細設定」のページを出すか。 */
     var shown: Boolean
         get() = prefs.getBoolean("shown", false)
         set(value) = prefs.edit().putBoolean("shown", value).apply()
-
-    /**
-     * 詳しい記録を残すか：ログに利用者の文（話した言葉・原文・訳）を書き、会話翻訳で聞いた音声を WAV に書く。
-     * 書き出した不具合の記録に入る。デバッグ版の既定はオン、正式版はオフ。
-     */
-    var detailedRecords: Boolean
-        get() = prefs.getBoolean("detailedRecords", debuggable)
-        set(value) = prefs.edit().putBoolean("detailedRecords", value).apply()
 
     /** 会話・カメラ・画面翻訳に、CPU と GPU の貸出の様子を重ねて出すか。既定はオフ。 */
     var computeMonitor: Boolean
@@ -69,16 +58,11 @@ class AdvancedPreferences(context: Context) {
 
 /** 設定のトップの「詳細設定」の行に添える一言。 */
 @Composable
-fun advancedSummary(): String {
-    val context = LocalContext.current
-    val detailed = remember { AdvancedPreferences(context).detailedRecords }
-    return if (detailed) "画面翻訳・音声認識の調整、詳しい記録を残している" else "画面翻訳・音声認識の調整、詳しい記録"
-}
+fun advancedSummary(): String = "画面翻訳・音声認識の調整"
 
 /** 「詳細設定」のページ。 */
 @Composable
 fun AdvancedPage() {
-    DetailedRecordsCard()
     ComputeMonitorCard()
     ScreenDebugOverlayCard()
     ScreenOcrTuningCard()
@@ -149,31 +133,6 @@ private fun ComputeMonitorCard() {
             Text(
                 "会話翻訳・カメラ翻訳・画面翻訳で、文字認識や翻訳などが直近12秒に借りた CPU と GPU を帯グラフで出します。" +
                     "白い線は、優先する処理に止められた所です。遅さを調べるときに使ってください。",
-                style = MaterialTheme.typography.bodySmall,
-            )
-        }
-    }
-}
-
-/** 詳しい記録の選択。切り替えはその場で効く。 */
-@Composable
-private fun DetailedRecordsCard() {
-    val context = LocalContext.current
-    val preferences = remember { AdvancedPreferences(context) }
-    var detailed by remember { mutableStateOf(preferences.detailedRecords) }
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("詳しい記録を残す", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                Switch(checked = detailed, onCheckedChange = {
-                    detailed = it
-                    preferences.detailedRecords = it
-                    Logs.allowUserText(it)
-                })
-            }
-            Text(
-                "遅さや誤りを調べるために、ログに話した言葉・読み取った文字・訳を書き、会話翻訳で聞いた音声を端末に残します。" +
-                    "「不具合の記録」で書き出すと、これらが入ります。どこにも送りません。調べ終えたらオフにしてください。",
                 style = MaterialTheme.typography.bodySmall,
             )
         }

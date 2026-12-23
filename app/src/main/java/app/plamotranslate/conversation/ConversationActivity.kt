@@ -101,6 +101,7 @@ class ConversationActivity : ComponentActivity() {
                     model = model,
                     actions = ConversationActions(
                         start = vm::requestStart,
+                        support = vm::requestSupport,
                         stop = vm::stop,
                         cut = vm::cut,
                         partnerMode = vm::setMode,
@@ -169,6 +170,7 @@ class ConversationActivity : ComponentActivity() {
 
 internal class ConversationActions(
     val start: () -> Unit,
+    val support: (Boolean) -> Unit,
     val stop: () -> Unit,
     /** 今話している分を確定して次のカードにする（聞くのは続ける）。 */
     val cut: () -> Unit,

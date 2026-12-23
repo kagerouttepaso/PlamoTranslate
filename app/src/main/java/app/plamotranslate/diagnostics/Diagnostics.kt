@@ -2,8 +2,8 @@ package app.plamotranslate.diagnostics
 
 import android.content.Context
 import android.os.Process
-import app.plamotranslate.AdvancedPreferences
 import app.plamotranslate.log.Logs
+import app.plamotranslate.log.LogSink
 import app.plamotranslate.pipeline.diagnostics.CrashJournal
 import app.plamotranslate.pipeline.diagnostics.CrashReports
 import app.plamotranslate.pipeline.diagnostics.ProcessExit
@@ -19,14 +19,27 @@ import java.io.OutputStream
  * OS の終了理由の取り込み（[ExitIntake]）に分かれ、ここでつなぐ。
  */
 object Diagnostics {
-    private const val RECORDS_DIR = "diagnostics"
-    private const val LOGS_DIR = "logs"
+    // 旧版のログと終了記録は会話を含む場合がある。新しい記録には一切取り込まない。
+    private const val RECORDS_DIR = "diagnostics-v2"
+    private const val LOGS_DIR = "logs-v2"
+
+    private var supportRecords: SupportRecords? = null
+
+    @Synchronized internal fun support(context: Context): SupportRecords =
+        supportRecords ?: context.applicationContext.let { app ->
+            SupportRecords(app.filesDir) { app.getExternalFilesDir(null) }.also { supportRecords = it }
+        }
 
     @Volatile
     private var journal: CrashJournal? = null
 
     @Volatile
     private var processLog: ProcessLogFile? = null
+
+    /** Android の出力先にはサポート中も本文を渡さない。 */
+    internal fun installLogs(vararg sinks: LogSink) {
+        Logs.install(sinks.toList(), userText = false)
+    }
 
     /** 記録の保存先。アプリ全体で1つ。 */
     fun journal(context: Context): CrashJournal = journal ?: synchronized(this) {
@@ -39,16 +52,14 @@ object Diagnostics {
      */
     fun install(context: Context) {
         val app = context.applicationContext
-        // 利用者の文は、詳しい記録を残すとき（デバッグ版の既定、正式版は詳細設定で本人が選ぶ）だけログに書く（Logs.text）
-        val userText = runCatching { AdvancedPreferences(app).detailedRecords }.getOrDefault(false)
         // まず logcat を差す。プロセスのマーク（ProcessMark）を預けるときのログも残すため。ファイルは、プロセスの鍵が決まってから足す
-        Logs.install(listOf(LogcatSink), userText = userText)
+        installLogs(LogcatSink)
         ProcessMarks.begin(app)
         val key = ProcessExit.keyOf(ProcessMarks.current, Process.myPid())
         val logDir = File(app.filesDir, LOGS_DIR)
         runCatching {
             val file = ProcessLogFile(logDir, key).also { processLog = it }
-            Logs.install(listOf(LogcatSink, file), userText = userText)
+            installLogs(LogcatSink, file)
         }.onFailure { Logs.w("ログのファイルを用意できませんでした", it) }
         // 記録の部品の失敗では、ログの出力先を外さない
         runCatching {

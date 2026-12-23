@@ -76,7 +76,7 @@ class TranslateBenchActivity : Activity() {
             totalTokens += tokens
             val translation = sb.toString().trim().replace("\n", "\\n")
             val tps = if (ms > 0) tokens * 1000.0 / ms else 0.0
-            log("${model.label} ${row[0]}→${row[1]} ${ms}ms ${tokens}tok ${"%.0f".format(tps)}tok/s | ${row[2].take(40)} → ${translation.take(80)}")
+            log("${model.label} ${row[0]}→${row[1]} ${ms}ms ${tokens}tok ${"%.0f".format(tps)}tok/s")
             out.append("${model.label}\t${row[0]}\t${row[1]}\t$ms\t$tokens\t${"%.1f".format(tps)}\t${row[2]}\t$translation\n")
         }
         engine.close()
@@ -123,5 +123,5 @@ class TranslateBenchActivity : Activity() {
         super.onDestroy()
     }
 
-    private fun log(message: String) = Logs.text { "訳比較: $message" }
+    private fun log(message: String) = Logs.i("訳比較: $message")
 }

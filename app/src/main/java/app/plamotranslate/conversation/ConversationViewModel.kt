@@ -9,7 +9,11 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.plamotranslate.EngineHolder
 import app.plamotranslate.ReadAloud
-import app.plamotranslate.AdvancedPreferences
+import app.plamotranslate.diagnostics.Diagnostics
+import app.plamotranslate.diagnostics.SupportRecords
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import app.plamotranslate.RecognitionPreferences
 import app.plamotranslate.loadSpeechEngine
 import app.plamotranslate.asr.WavFile
@@ -33,9 +37,6 @@ import app.plamotranslate.pipeline.translation.TranslationStream
 import app.plamotranslate.pipeline.translation.translateOne
 import app.plamotranslate.translation.Translations
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -81,6 +82,8 @@ data class ConversationUiState(
     /** 区切るボタンを押せるか（聞いていて、話し中のカードがある）。 */
     val canCut: Boolean = false,
     val canStart: Boolean = false,
+    /** null は通常利用。サポート記録時だけ音声の有無を示す。 */
+    val supportAudio: Boolean? = null,
     val awaitingInput: Boolean = false,
     val error: String? = null,
     /** 会話で選べる言語（設定で選んだ音声認識モデルの言語）。 */
@@ -113,9 +116,16 @@ class ConversationViewModel(private val app: Application, replayModel: SpeechMod
 
     /** 音声を音声認識へ渡している作業（マイクか音声ファイル）。止めるときは、これを止めてから確定させる。 */
     private var inputJob: Job? = null
+    private var pendingSupport: Boolean? = null
+    private var support: SupportRun? = null
+
+    // 入力の作業が書き込み、終了を待ってから保存側が読む。次の開始とは共有しない。
+    private class SupportRun(val audio: Boolean, val lastId: Long) {
+        var capture: SupportRecords.Capture? = null
+    }
 
     /** 聞き始める作業（[Effect.Begin]）で流す音声の入力（マイクか音声ファイル）。 */
-    private var pendingInput: (suspend (SpeechEngine) -> Unit)? = null
+    private var pendingInput: (suspend (SpeechEngine, SupportRun?) -> Unit)? = null
 
 
     /** 走っている途中訳。確定訳が来たら取り消す。 */
@@ -131,7 +141,10 @@ class ConversationViewModel(private val app: Application, replayModel: SpeechMod
 
     fun screenShown() = handle(Event.ScreenShown)
 
-    fun screenHidden() = handle(Event.ScreenHidden)
+    fun screenHidden() {
+        if (pendingSupport != null || support != null) stop()
+        handle(Event.ScreenHidden)
+    }
 
     fun retryAsr() {
         if (session.screenVisible && _state.value.asr is AsrState.Failed) loadAsr()
@@ -183,7 +196,20 @@ class ConversationViewModel(private val app: Application, replayModel: SpeechMod
 
     private fun updateModels() = handle(Event.ModelsChanged(_state.value.asr == AsrState.Ready && model.value is ModelState.Ready))
 
-    fun requestStart() = handle(Event.StartRequested)
+    fun requestStart() {
+        if (session.canStart) pendingSupport = null
+        handle(Event.StartRequested)
+    }
+
+    fun requestSupport(audio: Boolean) {
+        if (!session.canStart || !session.screenVisible) return
+        if (Diagnostics.support(app).busy.value) {
+            _state.update { it.copy(error = "前の記録を保存中です。保存後にもう一度選んでください") }
+            return
+        }
+        pendingSupport = audio
+        handle(Event.StartRequested)
+    }
 
     fun setMode(mode: PartnerMode) = handle(Event.ModeChanged(mode))
 
@@ -224,8 +250,12 @@ class ConversationViewModel(private val app: Application, replayModel: SpeechMod
      * 停止は録音だけを止め、たまった音声を書き起こしてから終わる（[stop]）。
      */
     @RequiresPermission(Manifest.permission.RECORD_AUDIO)
-    fun start() = listen { engine ->
-        val recording = recorder()
+    fun start() = listen { engine, run ->
+        val recording = run?.let {
+            val capture = Diagnostics.support(app).begin(it.audio, it.lastId)
+            it.capture = capture
+            capture.recorder()
+        }
         try {
             MicRecorder.stream().collect { raw ->
                 val chunk = muteReadAloud(raw)
@@ -239,23 +269,10 @@ class ConversationViewModel(private val app: Application, replayModel: SpeechMod
     }
 
     /**
-     * 詳しい記録を残すとき（デバッグ版の既定。正式版は詳細設定で本人が選ぶ）だけ、音声認識へ渡した音声を WAV に書く
-     * （docs/設計/会話翻訳.md「動作確認」）。[startFromWav] でリプレイして、区切りと確定の文を前後で比べるため。
-     * 会話の中身なので、端末の外部ファイルの `asr-rec/` にだけ置き、調べ終えたら消す。
-     */
-    private fun recorder(): WavFile.Writer? {
-        if (!AdvancedPreferences(app).detailedRecords) return null
-        val dir = app.getExternalFilesDir(RECORDING_DIR) ?: return null
-        val file = File(dir, "conv_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())}.wav")
-        log("会話の音声を書く: ${file.path}")
-        return runCatching { WavFile.Writer(file) }.onFailure { Logs.w("会話: 音声を書けない", it) }.getOrNull()
-    }
-
-    /**
      * 動作確認用：マイクの代わりに音声ファイルを流す（デバッグ版で intent の wav に渡す）。
      * 途中結果の出方も確かめられるよう、実際の話す速さで流す。
      */
-    fun startFromWav(path: String) = listen { engine ->
+    fun startFromWav(path: String) = listen { engine, _ ->
         val samples = WavFile.read(File(path))
         val chunk = SpeechEngine.SAMPLE_RATE / 10
         // 末尾に、発話の終わりとみなす無音より長い無音を足し、話し終わりをVADに検出させる
@@ -287,7 +304,10 @@ class ConversationViewModel(private val app: Application, replayModel: SpeechMod
      * 聞くのを止める。録音だけを止め、たまった音声を書き起こしてから終わる（認識が遅れていても、止める前に話した分を落とさない）。
      * 止める順番は制御が決める（[Event.StopRequested]）。
      */
-    fun stop() = handle(Event.StopRequested)
+    fun stop() {
+        pendingSupport = null
+        handle(Event.StopRequested)
+    }
 
     /**
      * 今話している分を確定して次のカードにする（聞くのは続ける）。音声認識は押した時点の音声の位置で話し中のカードを閉じ、
@@ -308,7 +328,7 @@ class ConversationViewModel(private val app: Application, replayModel: SpeechMod
     /**
      * 聞く。始める順番は制御が決め、聞き始める作業（[Effect.Begin]）で [begin] が [block] を流す。
      */
-    private fun listen(block: suspend (SpeechEngine) -> Unit) {
+    private fun listen(block: suspend (SpeechEngine, SupportRun?) -> Unit) {
         updateModels()
         if (!session.awaitingInput) return
         pendingInput = block
@@ -325,10 +345,14 @@ class ConversationViewModel(private val app: Application, replayModel: SpeechMod
         val engine = asr ?: return
         val block = pendingInput ?: return
         pendingInput = null
+        val run = pendingSupport?.let { SupportRun(it, session.turns.lastOrNull()?.id ?: -1L) }
+        pendingSupport = null
+        support = run
+        _state.update { it.copy(supportAudio = run?.audio) }
         inputJob = viewModelScope.launch {
             try {
                 engine.reset()
-                withContext(Dispatchers.IO) { block(engine) }
+                withContext(Dispatchers.IO) { block(engine, run) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -342,16 +366,45 @@ class ConversationViewModel(private val app: Application, replayModel: SpeechMod
 
     /** 聞き終えたら入力を止め、画面の音量と遅延を戻す。 */
     private fun finish() {
-        inputJob?.cancel()
+        val input = inputJob
+        input?.cancel()
         inputJob = null
-        _state.update { it.copy(level = 0f, lagSeconds = 0f) }
+        val run = support
+        support = null
+        _state.update { it.copy(level = 0f, lagSeconds = 0f, supportAudio = null) }
+        if (run == null) return
+        val snapshot = session.turns.filter { it.id > run.lastId }
+        // 画面を閉じて ViewModel が破棄されても、WAV を閉じてからこの回だけを書き終える。
+        CoroutineScope(Dispatchers.IO).launch {
+            input?.join()
+            val capture = run.capture ?: return@launch
+            val turns = awaitTranslations(snapshot)
+            runCatching { Diagnostics.support(app).finish(capture, turns) }
+                .onFailure { _state.update { it.copy(error = "サポート用の記録を保存できませんでした") } }
+        }
+    }
+
+    /** 停止直後は最後の訳が処理中のことがある。次の会話や別の方向への訳し直しは取り込まない。 */
+    private suspend fun awaitTranslations(snapshot: List<Turn>): List<Turn> {
+        val pending = snapshot.filter { !it.translated && it.direction.target != null }.associateBy { it.id }
+        if (pending.isEmpty()) return snapshot
+        val finished = mutableMapOf<Long, Turn>()
+        withTimeoutOrNull(5000) {
+            state.first { current ->
+                for (turn in current.turns) {
+                    val before = pending[turn.id] ?: continue
+                    if (turn.translated && before.original == turn.original && before.direction == turn.direction) {
+                        finished[turn.id] = turn
+                    }
+                }
+                current.listening || finished.size == pending.size || current.turns.isEmpty()
+            }
+        }
+        return snapshot.map { finished[it.id] ?: it }
     }
 
     private fun onEvent(event: Event) {
         when (val speech = (event as? Event.Speech)?.event) {
-            is SpeechEvent.CardText -> logText { "途中 [${speech.lang}] ${speech.text}" }
-            is SpeechEvent.CardFinished -> speech.utterance?.let { u -> logText { "認識 [${u.lang}] ${u.text} 認識${u.recognizeMs}ms" } }
-            is SpeechEvent.Retranscribed -> speech.utterance.let { u -> logText { "書き起こし直し 発話${u.id} [${u.lang}] ${u.text} ${u.recognizeMs}ms" } }
             is SpeechEvent.RetranscribeFailed -> log("書き起こし直せなかった 発話${speech.id} ${speech.reason}")
             else -> Unit
         }
@@ -410,7 +463,6 @@ class ConversationViewModel(private val app: Application, replayModel: SpeechMod
         var result: String? = null
         try {
             if (model.value !is ModelState.Ready) return
-            val start = System.nanoTime()
             // 翻訳のストリームを1回ごとに開き、終わったら閉じる（docs/設計/翻訳コア.md「翻訳の契約」）。
             // 確定訳が来たら制御がこのコルーチンを取り消すので、ストリームも閉じて途中訳の生成を止める
             val update = coroutineScope {
@@ -426,7 +478,6 @@ class ConversationViewModel(private val app: Application, replayModel: SpeechMod
             }
             if (update !is SegmentUpdate.Final) return
             result = update.text.trim()
-            logText { "途中訳 $text → $result ${(System.nanoTime() - start) / 1_000_000}ms" }
         } finally {
             partialJobs.remove(requestId)
             handle(Event.PartialDone(requestId, result))
@@ -456,9 +507,6 @@ class ConversationViewModel(private val app: Application, replayModel: SpeechMod
             // 終わらずに抜けた（画面を閉じた）ときも、制御が次の確定訳を渡せるようにする
             handle(done ?: Event.FinalDone(turn.id, "", 0, failure = "中断"))
         }
-        session.turns.firstOrNull { it.id == turn.id }?.let {
-            logText { "翻訳 [${it.direction.source.code}→${it.direction.target?.code}] ${it.original} → ${it.shownTranslation} ${it.statsText}" }
-        }
     }
 
     override fun onCleared() {
@@ -468,9 +516,6 @@ class ConversationViewModel(private val app: Application, replayModel: SpeechMod
     }
 
     private fun log(message: String) = Logs.i("会話: $message")
-
-    /** 話した言葉や訳を含む行。詳しい記録を残すとき（デバッグ版の既定、正式版は詳細設定で選ぶ）だけ書く（[Logs.text]）。 */
-    private fun logText(message: () -> String) = Logs.text { "会話: ${message()}" }
 
     /** 音量の目安。-55dBFS（静かな部屋）〜-15dBFS（近くで話す）を0〜1に割り当てる。 */
     private fun level(chunk: FloatArray): Float {
@@ -487,8 +532,5 @@ class ConversationViewModel(private val app: Application, replayModel: SpeechMod
 
         /** 会話の区切り方。 */
         private val PROFILE = SegmentationProfile.CONVERSATION
-
-        /** デバッグ版が会話の音声を書く、外部ファイルの中のフォルダー。 */
-        const val RECORDING_DIR = "asr-rec"
     }
 }

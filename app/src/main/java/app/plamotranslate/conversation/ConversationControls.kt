@@ -20,6 +20,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -92,10 +96,16 @@ internal fun Controls(state: ConversationUiState, model: ModelState<TranslationM
                         FilterChip(selected = state.viewMode == mode, onClick = { actions.viewMode(mode) }, label = { Text(mode.label) })
                     }
                 }
-                LogMenu(enabled = state.turns.isNotEmpty(), actions)
+                LogMenu(state, actions)
                 // 翻訳モデルをその場で切り替える（2026-11-06、作者の要望）
                 ModelSwitch()
             }
+        }
+        state.supportAudio?.let { audio ->
+            Text(
+                if (audio) "サポート記録中・音声あり" else "サポート記録中・音声なし",
+                color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold,
+            )
         }
         val status = when {
             state.asr is AsrState.Failed -> state.asr.message
@@ -168,15 +178,46 @@ private val MenuButtonPadding = PaddingValues(horizontal = 10.dp, vertical = 6.d
 
 /** 会話ログの共有・保存と、画面の発話の消去。 */
 @Composable
-private fun LogMenu(enabled: Boolean, actions: ConversationActions) {
+private fun LogMenu(state: ConversationUiState, actions: ConversationActions) {
     var open by remember { mutableStateOf(false) }
+    var confirm by remember { mutableStateOf(false) }
+    val hasTurns = state.turns.isNotEmpty()
     Box {
-        TextButton(onClick = { open = true }, enabled = enabled) { Text("ログ ▾") }
+        TextButton(onClick = { open = true }) { Text("ログ ▾") }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            DropdownMenuItem(text = { Text("共有（ほかのアプリへ送る）") }, onClick = { open = false; actions.shareLog() })
-            DropdownMenuItem(text = { Text("ファイルに保存") }, onClick = { open = false; actions.saveLog() })
-            DropdownMenuItem(text = { Text("画面の発話を消去") }, onClick = { open = false; actions.clear() })
+            DropdownMenuItem(
+                text = { Text(if (state.listening) "サポート用に記録（停止後に選択）" else "サポート用に記録") },
+                enabled = state.canStart,
+                onClick = { open = false; confirm = true },
+            )
+            HorizontalDivider()
+            DropdownMenuItem(text = { Text("共有（ほかのアプリへ送る）") }, enabled = hasTurns, onClick = { open = false; actions.shareLog() })
+            DropdownMenuItem(text = { Text("ファイルに保存") }, enabled = hasTurns, onClick = { open = false; actions.saveLog() })
+            DropdownMenuItem(text = { Text("画面の発話を消去") }, enabled = hasTurns, onClick = { open = false; actions.clear() })
         }
+    }
+    if (confirm) {
+        var audio by remember { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = { confirm = false },
+            title = { Text("サポート用に会話を記録しますか？") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text("不具合を調べるため、これから停止するか画面を離れるまで、会話の原文・訳文・処理時間を記録します。会話相手の了承を得てください。")
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = audio, onCheckedChange = { audio = it })
+                        Text("周囲の音を含むマイク音声も保存する")
+                    }
+                    Text("設定の「不具合の記録」で消すまでアプリ内に残ります。自動送信はしません。内容を確認して別のZIPに書き出せます。")
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = state.canStart, onClick = { confirm = false; actions.support(audio) }) {
+                    Text("同意してこの1回を開始")
+                }
+            },
+            dismissButton = { TextButton(onClick = { confirm = false }) { Text("やめる") } },
+        )
     }
 }
 

@@ -33,7 +33,6 @@ internal suspend fun loadSpeechEngine(
             }
             SpeechEngines.load(
                 model, ModelCatalog.asrDir(app), ProcessCompute, profile, tuning, retain,
-                trace = { message -> Logs.text { "会話の認識: ${message()}" } },
                 timing = { message -> Logs.i("会話の認識: $message") },
                 loadQwen = { AndroidQwen.load(app, it) },
                 loadCohere = { threads ->
