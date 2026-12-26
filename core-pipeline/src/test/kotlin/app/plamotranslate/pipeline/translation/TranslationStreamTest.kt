@@ -128,6 +128,27 @@ class TranslationStreamTest {
         updates.filterIsInstance<SegmentUpdate.Final>().associate { it.id to it.text }
 
     @Test
+    fun 音声認識に残すCPU本数をエンジンに渡し既存の訳を再利用する() {
+        val fake = FakeEngine(1)
+        val reservations = mutableListOf<Int>()
+        val engine = object : JobEngine by fake {
+            override suspend fun run(slots: Int, source: JobSource, maxTokens: Int): Int {
+                reservations += source.reservedCpu
+                return fake.run(slots, source, maxTokens)
+            }
+        }
+        val cache = MemoryCache()
+        val options = TranslationStream.Options(Language.EN, Language.JA, reservedCpu = 4)
+        for (n in listOf(4, 0)) {
+            val stream = stream(engine, cache, options = options.copy(reservedCpu = n))
+            stream.submit(listOf(Segment(1, "Hello")))
+            assertEquals(1, finals(stream.collectUntilDone(setOf(1))).size)
+            stream.close()
+        }
+        assertEquals(listOf(4), reservations)
+    }
+
+    @Test
     fun 並列の文は貸出待ちを共有しストリーム全体では一度だけ数える() {
         val fake = FakeEngine(4)
         val engine = object : JobEngine by fake {

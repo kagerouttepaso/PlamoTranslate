@@ -1,5 +1,6 @@
 #include "cohere_v2.h"
 #include "llama_jni.h"
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <stdexcept>
@@ -8,6 +9,12 @@
 extern "C" JNIEXPORT jlong JNICALL Java_app_plamotranslate_llm_LlamaNative_nativeLoadCohere(
         JNIEnv *env, jobject, jstring path, jint threads) {
     try {
+        // エンコーダーの自己注意を ggml_flash_attn_ext で計算させない（CrispASR は CPU では既定で使う）。ggml の CPU 実装は、
+        // 問い合わせの行が64（音声約5.1秒）以上になると64行のタイル単位の計算に切り替わり、スレッドに分けた行が64に
+        // 満たない分を0で埋めて計算するので、5秒を超える音声の書き起こしが遅くなる
+        // （docs/判断/2026-12-14_Cohereのエンコーダーの自己注意をflash_attn_extで計算しない.md）。
+        // 切り替えの口は CrispASR が読む環境変数だけなので、モデルを読み込む前に設定する。
+        setenv("CRISPASR_COHERE_V2_ENC_FLASH", "0", 1);
         auto params = cohere_v2_context_default_params();
         params.n_threads = threads;
         params.verbosity = 0;

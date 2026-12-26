@@ -52,15 +52,15 @@ android {
     productFlavors {
         create("github") {
             dimension = "distribution"
-            versionCode = 55
-            versionName = "0.14.7"
+            versionCode = 60
+            versionName = "1.0.0-beta.1"
             signingConfig = signingConfigs.findByName("release")
         }
         create("play") {
             dimension = "distribution"
-            // 56・57は配布済みベータ、58は移行案内用APKに確保する。
-            versionCode = 59
-            versionName = "1.0.0-beta.1+review.3"
+            // GitHub版の60と、評価端末のPlay試作版59から更新できる番号にする。
+            versionCode = 61
+            versionName = "1.0.0"
             signingConfig = signingConfigs.findByName("upload")
         }
     }
